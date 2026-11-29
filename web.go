@@ -38,9 +38,12 @@ type comment struct {
 type page struct {
 	Title, Error string
 	All          bool
+	Sort         string
 	Rows         []Row
 	Repos        []Repo
+	RepoOptions  []string
 	Repo         string
+	ToggleURL    string
 	Issue        *issueDetail
 	Comments     []comment
 	More         bool
@@ -51,7 +54,11 @@ type page struct {
 var views = template.Must(template.New("page").Funcs(template.FuncMap{
 	"join": strings.Join,
 	"ago": func(t time.Time) string {
-		switch d := time.Since(t); {
+		d := time.Since(t)
+		if d < 0 {
+			d = 0
+		}
+		switch {
 		case d < time.Hour:
 			return fmt.Sprintf("%d min ago", int(d.Minutes()))
 		case d < 48*time.Hour:
@@ -70,15 +77,29 @@ a{color:var(--link);text-decoration:none}nav{display:flex;gap:16px;align-items:c
 .dim{color:var(--dim);font-size:14px}.warn{color:var(--warn)}.ok{color:var(--ok)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monospace;margin:8px 0 0}
 input[type=text]{width:100%;padding:9px;margin:4px 0 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:16px}
+select{padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:15px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
 button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
 </style></head><body>
 <nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
-<p class="dim">{{if .All}}Showing everything · <a href="/">only new</a>{{else}}New since watching began · <a href="/?all=1">show everything</a>{{end}}</p>
+<p class="dim">{{if .All}}Showing everything (last 48 h) · <a href="{{.ToggleURL}}">only new</a>{{else}}New in the last 48 h · <a href="{{.ToggleURL}}">show everything</a>{{end}}</p>
+<form class="filters" method="get" action="/">
+{{if .All}}<input type="hidden" name="all" value="1">{{end}}
+<select name="sort" aria-label="Sort by">
+<option value="created"{{if ne .Sort "found"}} selected{{end}}>Latest created</option>
+<option value="found"{{if eq .Sort "found"}} selected{{end}}>Latest found</option>
+</select>
+<select name="repo" aria-label="Repository">
+<option value="">All repositories</option>
+{{range .RepoOptions}}<option value="{{.}}"{{if eq $.Repo .}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+<button type="submit">Apply</button>
+</form>
 {{range .Rows}}<div class="card"><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
-<div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · found {{ago .FoundAt}}</div></div>
-{{else}}<div class="card dim">Nothing yet. New issues will appear here.</div>{{end}}
+<div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div></div>
+{{else}}<div class="card dim">{{if .Repo}}No {{if not .All}}new {{end}}issues for {{.Repo}} created in the last 48 hours.{{else}}No {{if not .All}}new {{end}}issues created in the last 48 hours.{{end}}</div>{{end}}
 {{end}}
 {{if .Issue}}{{with .Issue}}
 <h2>{{.Title}}</h2>
@@ -164,9 +185,38 @@ func webHandler(w *Watcher) http.Handler {
 			http.NotFound(rw, r)
 			return
 		}
-		p := page{Title: "Inbox", All: r.URL.Query().Get("all") == "1"}
+		q := r.URL.Query()
+		sortBy := "created"
+		if q.Get("sort") == "found" {
+			sortBy = "found"
+		}
+		p := page{
+			Title: "Inbox",
+			All:   q.Get("all") == "1",
+			Sort:  sortBy,
+			Repo:  strings.TrimSpace(q.Get("repo")),
+		}
+		tq := url.Values{}
+		if !p.All {
+			tq.Set("all", "1")
+		}
+		if p.Sort == "found" {
+			tq.Set("sort", "found")
+		} else if q.Get("sort") == "created" {
+			tq.Set("sort", "created")
+		}
+		if p.Repo != "" {
+			tq.Set("repo", p.Repo)
+		}
+		p.ToggleURL = "/"
+		if enc := tq.Encode(); enc != "" {
+			p.ToggleURL = "/?" + enc
+		}
 		var err error
-		if p.Rows, err = w.Store.List(p.All); err != nil {
+		if p.RepoOptions, err = w.Store.RepoNames(); err != nil {
+			p.Error = err.Error()
+		}
+		if p.Rows, err = w.Store.List(ListOptions{All: p.All, Sort: p.Sort, Repo: p.Repo}); err != nil {
 			p.Error = err.Error()
 		}
 		render(rw, http.StatusOK, p)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWebPages(t *testing.T) {
@@ -63,5 +64,145 @@ func TestWebPages(t *testing.T) {
 	do("POST", "/repos/remove", "same-origin", url.Values{"name": {"o/r"}})
 	if done, _ := s.Baselined("o/r", "Good first issue"); done || s.ETag("u/repos/o/r/x") != "" {
 		t.Fatal("remove left state behind")
+	}
+}
+
+func TestInboxCutoffSortRepoFilterAndEmptyState(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if err := s.PutRepo(Repo{Name: "alpha/one", Labels: []string{"bug"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRepo(Repo{Name: "beta/two", Labels: []string{"bug"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	insertRow := func(repo string, num int, title, state string, foundAt, createdAt time.Time) {
+		t.Helper()
+		_, err := s.db.Exec(`INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at, created_at)
+VALUES (?,?,?,?,?,?,?,?,?)`,
+			repo, num, title, fmt.Sprintf("https://github.com/%s/issues/%d", repo, num),
+			"bug", 2, state, foundAt.Unix(), createdAt.Unix())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Recent issues (<48h) with inverted created vs found order:
+	// #10 created 1h ago, found 20m ago
+	// #11 created 5h ago, found 1m ago
+	// #12 baseline created 2h ago, found 30m ago
+	// Old issues (>48h) that were found recently (must be hidden even in all=1, but kept in DB):
+	// #13 sent created 49h ago, found 1m ago
+	// #14 baseline created 72h ago, found 1m ago
+	insertRow("alpha/one", 10, "CreatedNewest", stateSent, now.Add(-20*time.Minute), now.Add(-1*time.Hour))
+	insertRow("beta/two", 11, "FoundNewest", stateSent, now.Add(-1*time.Minute), now.Add(-5*time.Hour))
+	insertRow("alpha/one", 12, "BaselineRecent", stateBaseline, now.Add(-30*time.Minute), now.Add(-2*time.Hour))
+	insertRow("alpha/one", 13, "OldSent", stateSent, now.Add(-1*time.Minute), now.Add(-49*time.Hour))
+	insertRow("beta/two", 14, "OldBaseline", stateBaseline, now.Add(-1*time.Minute), now.Add(-72*time.Hour))
+
+	h := webHandler(&Watcher{GH: &GitHub{Base: "https://api.github.com"}, Store: s})
+	get := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Default Inbox: latest created first, excludes baseline & >48h, shows age and security headers.
+	res := get("/")
+	if res.Code != http.StatusOK {
+		t.Fatalf("status=%d", res.Code)
+	}
+	if res.Header().Get("Content-Security-Policy") == "" || res.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing security headers: %v", res.Header())
+	}
+	body := res.Body.String()
+	if !strings.Contains(body, "CreatedNewest") || !strings.Contains(body, "FoundNewest") {
+		t.Fatalf("missing recent issues in default inbox: %s", body)
+	}
+	if strings.Contains(body, "BaselineRecent") || strings.Contains(body, "OldSent") || strings.Contains(body, "OldBaseline") {
+		t.Fatalf("unexpected baseline or >48h issue in default inbox: %s", body)
+	}
+	if strings.Index(body, "CreatedNewest") > strings.Index(body, "FoundNewest") {
+		t.Fatalf("expected CreatedNewest before FoundNewest by default")
+	}
+	if !strings.Contains(body, "created 5 h ago") || !strings.Contains(body, "created 1 h ago") {
+		t.Fatalf("expected created age in inbox, got: %s", body)
+	}
+
+	// 2. Show everything (all=1): includes recent baseline, still excludes >48h issues.
+	bodyAll := get("/?all=1").Body.String()
+	if !strings.Contains(bodyAll, "BaselineRecent") || !strings.Contains(bodyAll, "CreatedNewest") || !strings.Contains(bodyAll, "FoundNewest") {
+		t.Fatalf("expected recent baseline and sent issues in all=1")
+	}
+	if strings.Contains(bodyAll, "OldSent") || strings.Contains(bodyAll, "OldBaseline") {
+		t.Fatalf("expected >48h issues excluded from all=1 as well")
+	}
+	// Verify older issues were NOT deleted from DB.
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM seen`).Scan(&total); err != nil || total != 5 {
+		t.Fatalf("expected all 5 rows kept in DB, got %d (err=%v)", total, err)
+	}
+
+	// 3. Sort by Latest found.
+	bodyFound := get("/?sort=found").Body.String()
+	if strings.Index(bodyFound, "FoundNewest") > strings.Index(bodyFound, "CreatedNewest") {
+		t.Fatalf("expected FoundNewest before CreatedNewest when sort=found")
+	}
+	if !strings.Contains(bodyFound, `<option value="found" selected>`) {
+		t.Fatalf("expected found option selected in form")
+	}
+
+	// 4. Repository filter + GET form preserves all=1 & URL choices.
+	bodyRepo := get("/?all=1&sort=found&repo=alpha/one").Body.String()
+	if !strings.Contains(bodyRepo, "CreatedNewest") || !strings.Contains(bodyRepo, "BaselineRecent") || strings.Contains(bodyRepo, "FoundNewest") {
+		t.Fatalf("repo filter alpha/one failed: %s", bodyRepo)
+	}
+	if !strings.Contains(bodyRepo, `<form class="filters" method="get" action="/">`) ||
+		!strings.Contains(bodyRepo, `<input type="hidden" name="all" value="1">`) ||
+		!strings.Contains(bodyRepo, `<option value="alpha/one" selected>`) {
+		t.Fatalf("expected plain GET form preserving choices: %s", bodyRepo)
+	}
+
+	// 5. Empty state message and HTML escaping.
+	bodyEmpty := get("/?repo=%3Cscript%3Ealert(1)%3C/script%3E").Body.String()
+	if strings.Contains(bodyEmpty, "<script>alert") || !strings.Contains(bodyEmpty, "created in the last 48 hours") {
+		t.Fatalf("empty state or escaping failed: %s", bodyEmpty)
+	}
+}
+
+func TestInboxCutoffBeforeLimit(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "limit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Now()
+	oldCreated := now.Add(-72 * time.Hour).Unix()
+	recentCreated := now.Add(-2 * time.Hour).Unix()
+	for i := 1; i <= 210; i++ {
+		if _, err := s.db.Exec(`INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at, created_at)
+VALUES ('o/r', ?, 'Old', 'https://x', 'bug', 0, 'sent', ?, ?)`, i, now.Unix(), oldCreated); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at, created_at)
+VALUES ('o/r', 999, 'RecentWinner', 'https://x/999', 'bug', 0, 'sent', ?, ?)`, now.Add(-time.Hour).Unix(), recentCreated); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := s.List(ListOptions{All: true, Sort: "found"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Number != 999 || rows[0].Title != "RecentWinner" {
+		t.Fatalf("expected only RecentWinner (48h filter before LIMIT 200), got %+v", rows)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -58,7 +59,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func issue(n, comments int) string {
-	return fmt.Sprintf(`{"number":%d,"title":"Issue %d","html_url":"https://x/%d","comments":%d,"labels":[{"name":"good first issue"}]}`, n, n, n, comments)
+	return issueAt(n, comments, time.Now().Add(-time.Hour))
+}
+
+func issueAt(n, comments int, createdAt time.Time) string {
+	return fmt.Sprintf(`{"number":%d,"title":"Issue %d","html_url":"https://x/%d","comments":%d,"created_at":%q,"labels":[{"name":"good first issue"}]}`,
+		n, n, n, comments, createdAt.UTC().Format(time.RFC3339))
 }
 
 func setup(t *testing.T, f *fakeGitHub, db string) (*Watcher, *fakeNotify) {
@@ -164,5 +170,112 @@ func TestClaimPhrases(t *testing.T) {
 		if claimPhrase.MatchString(s) {
 			t.Errorf("false match %q", s)
 		}
+	}
+}
+
+func TestMigrateOldDatabaseAndNoRepeatAlerts(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	rawDB, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFound := time.Now().Add(-72 * time.Hour).Unix()
+	_, err = rawDB.Exec(`
+CREATE TABLE seen (
+  repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, labels TEXT,
+  comments INTEGER, state TEXT NOT NULL, found_at INTEGER NOT NULL,
+  PRIMARY KEY (repo, number));
+CREATE TABLE baseline (repo TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (repo, label));
+CREATE TABLE etags (url TEXT PRIMARY KEY, etag TEXT NOT NULL);
+CREATE TABLE repos (name TEXT PRIMARY KEY COLLATE NOCASE, priority INTEGER NOT NULL, labels TEXT NOT NULL);
+INSERT INTO repos (name, priority, labels) VALUES ('o/r', 0, 'good first issue');
+INSERT INTO baseline (repo, label) VALUES ('o/r', 'good first issue');
+INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at)
+  VALUES ('o/r', 1, 'Issue 1', 'https://x/1', 'good first issue', 0, 'baseline', ?);
+INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at)
+  VALUES ('o/r', 2, 'Issue 2', 'https://x/2', 'good first issue', 0, 'sent', ?);
+`, oldFound, oldFound)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c1 := time.Now().Add(-10 * time.Hour).Truncate(time.Second)
+	c2 := time.Now().Add(-5 * time.Hour).Truncate(time.Second)
+	c3 := time.Now().Add(-1 * time.Hour).Truncate(time.Second)
+
+	f := &fakeGitHub{
+		version: 1,
+		page1:   "[" + issueAt(1, 0, c1) + "," + issueAt(2, 0, c2) + "," + issueAt(3, 0, c3) + "]",
+		line:    "[]",
+	}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	f.url = srv.URL
+
+	gh := &GitHub{Base: srv.URL, Token: "t", HTTP: srv.Client()}
+	listURL := gh.listURL("o/r", "good first issue")
+	if _, err := rawDB.Exec(`INSERT INTO etags (url, etag) VALUES (?, '"v1"')`, listURL); err != nil {
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	s, err := openStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasCol, err := hasColumn(s.db, "seen", "created_at")
+	if err != nil || !hasCol {
+		t.Fatalf("expected created_at column after migration, has=%v err=%v", hasCol, err)
+	}
+	if et := s.ETag(listURL); et != "" {
+		t.Fatalf("expected ETags cleared on migration, got %q", et)
+	}
+	if done, err := s.Baselined("o/r", "good first issue"); err != nil || !done {
+		t.Fatalf("expected baseline preserved, done=%v err=%v", done, err)
+	}
+
+	n := &fakeNotify{}
+	w := &Watcher{GH: gh, Store: s, Notify: n}
+	cycle(t, w)
+
+	// Only #3 is genuinely new; #1 (baseline) and #2 (sent) must not repeat alerts.
+	if len(n.sent) != 1 || !strings.HasPrefix(n.sent[0], "o/r #3") {
+		t.Fatalf("expected single alert for #3 only, got %v", n.sent)
+	}
+	if f.notModified != 0 {
+		t.Fatalf("expected fresh fetch after ETag clear, got 304s=%d", f.notModified)
+	}
+
+	// Verify states remained unchanged and created_at was backfilled.
+	checkRow := func(num int, wantState string, wantCreated int64) {
+		t.Helper()
+		var st string
+		var ca int64
+		if err := s.db.QueryRow(`SELECT state, created_at FROM seen WHERE repo='o/r' AND number=?`, num).Scan(&st, &ca); err != nil {
+			t.Fatal(err)
+		}
+		if st != wantState || ca != wantCreated {
+			t.Fatalf("issue #%d: got state=%q created_at=%d, want state=%q created_at=%d", num, st, ca, wantState, wantCreated)
+		}
+	}
+	checkRow(1, stateBaseline, c1.Unix())
+	checkRow(2, stateSent, c2.Unix())
+	checkRow(3, stateSent, c3.Unix())
+
+	// Reopening after migration must NOT clear ETags a second time.
+	s.Close()
+	s2, err := openStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if et := s2.ETag(listURL); et != `"v1"` {
+		t.Fatalf("expected ETag preserved on subsequent open, got %q", et)
+	}
+	n2 := &fakeNotify{}
+	w2 := &Watcher{GH: gh, Store: s2, Notify: n2}
+	cycle(t, w2)
+	if f.notModified != 1 || len(n2.sent) != 0 {
+		t.Fatalf("expected 304 and no repeat alerts after reopen, 304s=%d sent=%v", f.notModified, n2.sent)
 	}
 }

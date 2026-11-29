@@ -15,11 +15,12 @@ import (
 )
 
 type Issue struct {
-	Number   int    `json:"number"`
-	Title    string `json:"title"`
-	HTMLURL  string `json:"html_url"`
-	Comments int    `json:"comments"`
-	Labels   []struct {
+	Number    int       `json:"number"`
+	Title     string    `json:"title"`
+	HTMLURL   string    `json:"html_url"`
+	Comments  int       `json:"comments"`
+	CreatedAt time.Time `json:"created_at"`
+	Labels    []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
 	PullRequest *struct{} `json:"pull_request"`

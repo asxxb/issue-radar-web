@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,16 +17,19 @@ const (
 	stateSkipped  = "skipped" // too old to be worth alerting
 )
 
+const inboxMaxAge = 48 * time.Hour
+
 type Store struct{ db *sql.DB }
 
 type Pending struct {
-	Repo    string
-	Number  int
-	Title   string
-	URL     string
-	Labels  string
-	Comment int
-	FoundAt time.Time
+	Repo      string
+	Number    int
+	Title     string
+	URL       string
+	Labels    string
+	Comment   int
+	FoundAt   time.Time
+	CreatedAt time.Time
 }
 
 func openStore(path string) (*Store, error) {
@@ -38,6 +42,7 @@ func openStore(path string) (*Store, error) {
 CREATE TABLE IF NOT EXISTS seen (
   repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, labels TEXT,
   comments INTEGER, state TEXT NOT NULL, found_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, number));
 CREATE TABLE IF NOT EXISTS baseline (repo TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (repo, label));
 CREATE TABLE IF NOT EXISTS etags (url TEXT PRIMARY KEY, etag TEXT NOT NULL);
@@ -46,7 +51,54 @@ CREATE TABLE IF NOT EXISTS repos (name TEXT PRIMARY KEY COLLATE NOCASE, priority
 		db.Close()
 		return nil, err
 	}
+	if err := migrateStore(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db}, nil
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// migrateStore safely upgrades an existing database without losing seen or baseline rows.
+func migrateStore(db *sql.DB) error {
+	hasCreatedAt, err := hasColumn(db, "seen", "created_at")
+	if err != nil || hasCreatedAt {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE seen ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	// Clear ETags once so the next poll re-fetches lists and backfills created_at.
+	if _, err := tx.Exec(`DELETE FROM etags`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -64,7 +116,8 @@ func (s *Store) ETag(url string) string {
 }
 
 // Save records one poll result atomically: the issues, the ETag and, on the
-// first run, the baseline marker. Already known issues are left untouched.
+// first run, the baseline marker. Already known issues are left untouched,
+// except backfilling created_at if it was previously missing.
 func (s *Store) Save(repo, label, url, etag string, issues []Issue, first bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -75,25 +128,33 @@ func (s *Store) Save(repo, label, url, etag string, issues []Issue, first bool) 
 	if first {
 		state = stateBaseline
 	}
+	now := time.Now().Unix()
 	for _, i := range issues {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO seen VALUES (?,?,?,?,?,?,?,?)`,
-			repo, i.Number, i.Title, i.HTMLURL, i.labelNames(), i.Comments, state, time.Now().Unix()); err != nil {
+		var createdAt int64
+		if !i.CreatedAt.IsZero() {
+			createdAt = i.CreatedAt.Unix()
+		}
+		if _, err := tx.Exec(`INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at, created_at)
+VALUES (?,?,?,?,?,?,?,?,?)
+ON CONFLICT(repo, number) DO UPDATE SET created_at=excluded.created_at
+WHERE seen.created_at=0 AND excluded.created_at>0`,
+			repo, i.Number, i.Title, i.HTMLURL, i.labelNames(), i.Comments, state, now, createdAt); err != nil {
 			return err
 		}
 	}
 	if first {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO baseline VALUES (?,?)`, repo, label); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO baseline (repo, label) VALUES (?,?)`, repo, label); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO etags VALUES (?,?)`, url, etag); err != nil {
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO etags (url, etag) VALUES (?,?)`, url, etag); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) Pending() ([]Pending, error) {
-	rows, err := s.db.Query(`SELECT repo, number, title, url, labels, comments, found_at FROM seen
+	rows, err := s.db.Query(`SELECT repo, number, title, url, labels, comments, found_at, created_at FROM seen
 WHERE state=? ORDER BY found_at, number`, statePending)
 	if err != nil {
 		return nil, err
@@ -102,11 +163,14 @@ WHERE state=? ORDER BY found_at, number`, statePending)
 	var out []Pending
 	for rows.Next() {
 		var p Pending
-		var at int64
-		if err := rows.Scan(&p.Repo, &p.Number, &p.Title, &p.URL, &p.Labels, &p.Comment, &at); err != nil {
+		var at, created int64
+		if err := rows.Scan(&p.Repo, &p.Number, &p.Title, &p.URL, &p.Labels, &p.Comment, &at, &created); err != nil {
 			return nil, err
 		}
 		p.FoundAt = time.Unix(at, 0)
+		if created > 0 {
+			p.CreatedAt = time.Unix(created, 0)
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -134,7 +198,7 @@ func (s *Store) SeedRepos(repos []Repo) error {
 
 // PutRepo adds or updates a repo. Labels are stored one per line.
 func (s *Store) PutRepo(r Repo) error {
-	_, err := s.db.Exec(`INSERT INTO repos VALUES (?,?,?)
+	_, err := s.db.Exec(`INSERT INTO repos (name, priority, labels) VALUES (?,?,?)
 ON CONFLICT(name) DO UPDATE SET priority=excluded.priority, labels=excluded.labels`,
 		r.Name, r.Priority, strings.Join(r.Labels, "\n"))
 	return err
@@ -184,10 +248,33 @@ type Row struct {
 	State string
 }
 
-// List returns recent issues. Without all, first-run issues are left out.
-func (s *Store) List(all bool) ([]Row, error) {
-	rows, err := s.db.Query(`SELECT repo, number, title, url, labels, comments, found_at, state FROM seen
-WHERE ? OR state != ? ORDER BY found_at DESC, number DESC LIMIT 200`, all, stateBaseline)
+type ListOptions struct {
+	All  bool
+	Sort string // "created" (default) or "found"
+	Repo string
+}
+
+// List returns issues created within the last 48 hours. Without All,
+// baseline issues are left out.
+func (s *Store) List(opts ListOptions) ([]Row, error) {
+	cutoff := time.Now().Add(-inboxMaxAge).Unix()
+	orderBy := "created_at DESC, found_at DESC, number DESC"
+	if opts.Sort == "found" {
+		orderBy = "found_at DESC, created_at DESC, number DESC"
+	}
+	where := "created_at >= ?"
+	args := []any{cutoff}
+	if !opts.All {
+		where += " AND state != ?"
+		args = append(args, stateBaseline)
+	}
+	if opts.Repo != "" {
+		where += " AND repo = ? COLLATE NOCASE"
+		args = append(args, opts.Repo)
+	}
+	q := `SELECT repo, number, title, url, labels, comments, found_at, created_at, state FROM seen
+WHERE ` + where + ` ORDER BY ` + orderBy + ` LIMIT 200`
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,12 +282,51 @@ WHERE ? OR state != ? ORDER BY found_at DESC, number DESC LIMIT 200`, all, state
 	var out []Row
 	for rows.Next() {
 		var r Row
-		var at int64
-		if err := rows.Scan(&r.Repo, &r.Number, &r.Title, &r.URL, &r.Labels, &r.Comment, &at, &r.State); err != nil {
+		var at, created int64
+		if err := rows.Scan(&r.Repo, &r.Number, &r.Title, &r.URL, &r.Labels, &r.Comment, &at, &created, &r.State); err != nil {
 			return nil, err
 		}
 		r.FoundAt = time.Unix(at, 0)
+		if created > 0 {
+			r.CreatedAt = time.Unix(created, 0)
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// RepoNames returns distinct repository names from watched repos and seen issues.
+func (s *Store) RepoNames() ([]string, error) {
+	repos, err := s.Repos()
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	var out []string
+	for _, r := range repos {
+		have[strings.ToLower(r.Name)] = true
+		out = append(out, r.Name)
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT repo FROM seen`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if !have[strings.ToLower(name)] {
+			have[strings.ToLower(name)] = true
+			out = append(out, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i]) < strings.ToLower(out[j])
+	})
+	return out, nil
 }
