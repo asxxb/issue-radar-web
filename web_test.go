@@ -114,8 +114,17 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 		return w
 	}
 
+	// 0. Home (/) renders nav only, and unknown paths return 404.
+	home := get("/")
+	if home.Code != http.StatusOK || !strings.Contains(home.Body.String(), `<a href="/inbox">Inbox</a>`) || strings.Contains(home.Body.String(), `id="list"`) {
+		t.Fatalf("unexpected home response: code=%d body=%s", home.Code, home.Body.String())
+	}
+	if nf := get("/nope"); nf.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown path, got %d", nf.Code)
+	}
+
 	// 1. Default Inbox: latest created first, excludes baseline & >48h, shows age and security headers.
-	res := get("/")
+	res := get("/inbox")
 	if res.Code != http.StatusOK {
 		t.Fatalf("status=%d", res.Code)
 	}
@@ -129,7 +138,7 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 	if err := s.SetMark("alpha/one", 10, "saved"); err != nil {
 		t.Fatal(err)
 	}
-	if marked := get("/").Body.String(); !strings.Contains(marked, `data-repo="alpha/one" data-mark="saved"`) {
+	if marked := get("/inbox").Body.String(); !strings.Contains(marked, `data-repo="alpha/one" data-mark="saved"`) {
 		t.Fatalf("expected persisted data-mark=\"saved\" on reload: %s", marked)
 	}
 	if !strings.Contains(body, "CreatedNewest") || !strings.Contains(body, "FoundNewest") {
@@ -146,7 +155,7 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 	}
 
 	// 2. Show everything (all=1): includes recent baseline, still excludes >48h issues.
-	bodyAll := get("/?all=1").Body.String()
+	bodyAll := get("/inbox?all=1").Body.String()
 	if !strings.Contains(bodyAll, "BaselineRecent") || !strings.Contains(bodyAll, "CreatedNewest") || !strings.Contains(bodyAll, "FoundNewest") {
 		t.Fatalf("expected recent baseline and sent issues in all=1")
 	}
@@ -160,7 +169,7 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 	}
 
 	// 3. Sort by Latest found.
-	bodyFound := get("/?sort=found").Body.String()
+	bodyFound := get("/inbox?sort=found").Body.String()
 	if strings.Index(bodyFound, "FoundNewest") > strings.Index(bodyFound, "CreatedNewest") {
 		t.Fatalf("expected FoundNewest before CreatedNewest when sort=found")
 	}
@@ -169,18 +178,18 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 	}
 
 	// 4. Repository filter + GET form preserves all=1 & URL choices.
-	bodyRepo := get("/?all=1&sort=found&repo=alpha/one").Body.String()
+	bodyRepo := get("/inbox?all=1&sort=found&repo=alpha/one").Body.String()
 	if !strings.Contains(bodyRepo, "CreatedNewest") || !strings.Contains(bodyRepo, "BaselineRecent") || strings.Contains(bodyRepo, "FoundNewest") {
 		t.Fatalf("repo filter alpha/one failed: %s", bodyRepo)
 	}
-	if !strings.Contains(bodyRepo, `<form class="filters" method="get" action="/">`) ||
+	if !strings.Contains(bodyRepo, `<form class="filters" method="get" action="/inbox">`) ||
 		!strings.Contains(bodyRepo, `<input type="hidden" name="all" value="1">`) ||
 		!strings.Contains(bodyRepo, `<option value="alpha/one" selected>`) {
 		t.Fatalf("expected plain GET form preserving choices: %s", bodyRepo)
 	}
 
 	// 5. Empty state message and HTML escaping.
-	bodyEmpty := get("/?repo=%3Cscript%3Ealert(1)%3C/script%3E").Body.String()
+	bodyEmpty := get("/inbox?repo=%3Cscript%3Ealert(1)%3C/script%3E").Body.String()
 	if strings.Contains(bodyEmpty, "<script>alert") || !strings.Contains(bodyEmpty, "created in the last 48 hours") {
 		t.Fatalf("empty state or escaping failed: %s", bodyEmpty)
 	}
@@ -435,7 +444,7 @@ VALUES ('o/r', ?, ?, 'https://x', 'bug', 0, 'sent', ?, ?)`, num, title, now.Unix
 	if skippedBody := get("/mine?status=skipped"); !strings.Contains(skippedBody, "Nothing marked here yet.") {
 		t.Fatalf("expected empty skipped list after clear: %s", skippedBody)
 	}
-	if inboxBody := get("/"); !strings.Contains(inboxBody, `data-repo="o/r" data-mark=""><span class="dot"></span><a href="/issue?repo=o%2fr&n=3">SkippedRecent</a>`) {
+	if inboxBody := get("/inbox"); !strings.Contains(inboxBody, `data-repo="o/r" data-mark=""><span class="dot"></span><a href="/issue?repo=o%2fr&n=3">SkippedRecent</a>`) {
 		t.Fatalf("expected un-skipped #3 back on inbox with empty data-mark: %s", inboxBody)
 	}
 }

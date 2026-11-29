@@ -133,11 +133,11 @@ button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px s
 .acts button{padding:4px 10px;font-size:13px}
 .acts button.on{border-color:var(--link);color:var(--link)}
 </style></head><body>
-<nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a><a href="/mine">Mine</a></nav>
+<nav><b>📡 Issue Radar updated</b><a href="/inbox">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a><a href="/mine">Mine</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
 <p class="dim">{{if .All}}Showing everything (last 48 h) · <a href="{{.ToggleURL}}">only new</a>{{else}}New in the last 48 h · <a href="{{.ToggleURL}}">show everything</a>{{end}}</p>
-<form class="filters" method="get" action="/">
+<form class="filters" method="get" action="/inbox">
 {{if .All}}<input type="hidden" name="all" value="1">{{end}}
 <select name="sort" aria-label="Sort by">
 <option value="created"{{if ne .Sort "found"}} selected{{end}}>Latest created</option>
@@ -433,6 +433,10 @@ func webHandler(w *Watcher) http.Handler {
 			http.NotFound(rw, r)
 			return
 		}
+		render(rw, http.StatusOK, page{Title: "Home"})
+	})
+
+	mux.HandleFunc("/inbox", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		sortBy := "created"
 		if q.Get("sort") == "found" {
@@ -456,9 +460,9 @@ func webHandler(w *Watcher) http.Handler {
 		if p.Repo != "" {
 			tq.Set("repo", p.Repo)
 		}
-		p.ToggleURL = "/"
+		p.ToggleURL = "/inbox"
 		if enc := tq.Encode(); enc != "" {
-			p.ToggleURL = "/?" + enc
+			p.ToggleURL = "/inbox?" + enc
 		}
 		var err error
 		if p.RepoOptions, err = w.Store.RepoNames(); err != nil {
