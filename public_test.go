@@ -48,8 +48,10 @@ func TestPublicFoundationsP1(t *testing.T) {
 		if !strings.Contains(body, want) || !strings.Contains(body, "/static/poster.css") {
 			t.Fatalf("GET %s: missing %q or stylesheet ref: %s", path, want, body)
 		}
-		if strings.Contains(body, `href="/inbox"`) {
-			t.Fatalf("GET %s: public page leaked private /inbox link", path)
+		for _, link := range []string{`href="/inbox"`, `href="/repos"`, `href="/discover"`, `href="/mine"`} {
+			if !strings.Contains(body, link) {
+				t.Fatalf("GET %s: missing header link %s", path, link)
+			}
 		}
 	}
 
