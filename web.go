@@ -37,6 +37,15 @@ type comment struct {
 	User struct{ Login string }
 }
 
+type discoverRepo struct {
+	FullName    string    `json:"full_name"`
+	Description string    `json:"description"`
+	Stars       int       `json:"stargazers_count"`
+	Language    string    `json:"language"`
+	OpenIssues  int       `json:"open_issues_count"`
+	PushedAt    time.Time `json:"pushed_at"`
+}
+
 var presetLabels = []string{
 	"good first issue",
 	"help wanted",
@@ -68,6 +77,7 @@ type page struct {
 	More         bool
 	Warnings     []string
 	Checked      bool
+	Found        []discoverRepo
 }
 
 var views = template.Must(template.New("page").Funcs(template.FuncMap{
@@ -103,7 +113,7 @@ select{padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid 
 .actions{display:flex;gap:8px;align-items:center;margin-top:8px}
 button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
 </style></head><body>
-<nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a></nav>
+<nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
 <p class="dim">{{if .All}}Showing everything (last 48 h) · <a href="{{.ToggleURL}}">only new</a>{{else}}New in the last 48 h · <a href="{{.ToggleURL}}">show everything</a>{{end}}</p>
@@ -170,6 +180,12 @@ if(fresh)document.title="("+fresh+") "+base;
 <div class="dim">{{join .Labels ", "}} · every {{if .Priority}}1 min{{else}}4 min{{end}}</div>
 <div class="actions"><a class="btn" href="/repos?name={{.Name}}">Edit</a>
 <form method="post" action="/repos/remove" onsubmit="return confirm('Stop watching this repo?')"><input type="hidden" name="name" value="{{.Name}}"><button>Remove</button></form></div></div>{{end}}
+{{end}}
+{{if eq .Title "Discover"}}
+{{range .Found}}<div class="card"><a href="https://github.com/{{.FullName}}" rel="noreferrer">{{.FullName}}</a> · ⭐ {{.Stars}}
+<div class="dim">{{.Description}}</div>
+<div class="dim">{{.Language}} · {{.OpenIssues}} open issues · pushed {{ago .PushedAt}}</div></div>
+{{else}}<div class="card dim">No repositories found.</div>{{end}}
 {{end}}
 </body></html>`))
 
@@ -442,6 +458,24 @@ func webHandler(w *Watcher) http.Handler {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		return w.Store.RemoveRepo(r.PostFormValue("name"))
+	})
+
+	mux.HandleFunc("/discover", func(rw http.ResponseWriter, r *http.Request) {
+		p := page{Title: "Discover"}
+		q := url.Values{
+			"q":        {"stars:>=10000"},
+			"sort":     {"stars"},
+			"order":    {"desc"},
+			"per_page": {"30"},
+		}
+		var res struct {
+			Items []discoverRepo `json:"items"`
+		}
+		if _, err := w.getJSON(r.Context(), w.GH.Base+"/search/repositories?"+q.Encode(), &res); err != nil {
+			p.Error = "Could not search GitHub: " + err.Error()
+		}
+		p.Found = res.Items
+		render(rw, http.StatusOK, p)
 	})
 
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {

@@ -270,3 +270,40 @@ func TestRepoPresetLabelsAndEdit(t *testing.T) {
 		t.Fatalf("expected saved presets, custom label, and priority pre-filled: %s", editBody)
 	}
 }
+
+func TestDiscoverPage(t *testing.T) {
+	pushed := time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339)
+	gh := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search/repositories" {
+			if r.URL.Query().Get("q") != "stars:>=10000" || r.URL.Query().Get("per_page") != "30" {
+				t.Fatalf("unexpected query: %s", r.URL.RawQuery)
+			}
+			fmt.Fprintf(rw, `{"items":[{"full_name":"facebook/react","description":"<script>UI</script>","stargazers_count":230000,"language":"JavaScript","open_issues_count":900,"pushed_at":%q}]}`, pushed)
+			return
+		}
+		http.NotFound(rw, r)
+	}))
+	defer gh.Close()
+
+	s, err := openStore(filepath.Join(t.TempDir(), "discover.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	h := webHandler(&Watcher{GH: &GitHub{Base: gh.URL, HTTP: gh.Client()}, Store: s})
+	r := httptest.NewRequest("GET", "/discover", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d", w.Code)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, "<script>UI</script>") ||
+		!strings.Contains(body, `<a href="/discover">Discover</a>`) ||
+		!strings.Contains(body, `facebook/react`) ||
+		!strings.Contains(body, `230000`) ||
+		!strings.Contains(body, `JavaScript · 900 open issues · pushed 3 h ago`) {
+		t.Fatalf("unexpected discover body: %s", body)
+	}
+}
