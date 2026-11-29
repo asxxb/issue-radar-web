@@ -184,7 +184,12 @@ if(fresh)document.title="("+fresh+") "+base;
 {{if eq .Title "Discover"}}
 {{range .Found}}<div class="card"><a href="https://github.com/{{.FullName}}" rel="noreferrer">{{.FullName}}</a> · ⭐ {{.Stars}}
 <div class="dim">{{.Description}}</div>
-<div class="dim">{{.Language}} · {{.OpenIssues}} open issues · pushed {{ago .PushedAt}}</div></div>
+<div class="dim">{{.Language}} · {{.OpenIssues}} open issues · pushed {{ago .PushedAt}}</div>
+<form class="actions" method="post" action="/repos/add">
+<input type="hidden" name="name" value="{{.FullName}}">
+<input type="hidden" name="label" value="good first issue">
+<button>+ Add to watch</button>
+</form></div>
 {{else}}<div class="card dim">No repositories found.</div>{{end}}
 {{end}}
 </body></html>`))

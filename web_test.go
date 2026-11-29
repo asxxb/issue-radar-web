@@ -303,7 +303,10 @@ func TestDiscoverPage(t *testing.T) {
 		!strings.Contains(body, `<a href="/discover">Discover</a>`) ||
 		!strings.Contains(body, `facebook/react`) ||
 		!strings.Contains(body, `230000`) ||
-		!strings.Contains(body, `JavaScript · 900 open issues · pushed 3 h ago`) {
+		!strings.Contains(body, `JavaScript · 900 open issues · pushed 3 h ago`) ||
+		!strings.Contains(body, `<form class="actions" method="post" action="/repos/add">`) ||
+		!strings.Contains(body, `<input type="hidden" name="label" value="good first issue">`) ||
+		!strings.Contains(body, `+ Add to watch`) {
 		t.Fatalf("unexpected discover body: %s", body)
 	}
 }
