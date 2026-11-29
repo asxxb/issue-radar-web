@@ -242,10 +242,10 @@ func TestRepoPresetLabelsAndEdit(t *testing.T) {
 	}
 
 	// 2. Submit preset checkboxes + custom label via POST /repos/add; GitHub spelling is preserved.
+	// Also verifies that selecting preset "help wanted" matches "Help Wanted :octocat:".
 	addRes := do("POST", "/repos/add", url.Values{
 		"name":     {"https://github.com/o/r"},
-		"label":    {"good first issue", "bug"},
-		"labels":   {"help wanted :octocat:"},
+		"label":    {"good first issue", "bug", "help wanted"},
 		"priority": {"on"},
 	})
 	if addRes.Code != http.StatusSeeOther {

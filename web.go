@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
@@ -205,23 +206,49 @@ func (w *Watcher) fetchLabels(ctx context.Context, repo string) ([]string, error
 	return out, nil
 }
 
+var emojiCode = regexp.MustCompile(`:[A-Za-z0-9_+-]+:`)
+
+func normalizeLabel(s string) string {
+	s = emojiCode.ReplaceAllString(s, " ")
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '+' || r == '#' {
+			return unicode.ToLower(r)
+		}
+		if r == ' ' || r == '-' || r == '_' {
+			return ' '
+		}
+		return -1
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // checkLabels returns the repo's own spelling of each wanted label.
 func (w *Watcher) checkLabels(ctx context.Context, repo string, want []string) ([]string, error) {
 	all, err := w.fetchLabels(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	have := make(map[string]string, len(all))
+	exact := make(map[string]string, len(all))
+	norm := make(map[string]string, len(all))
 	for _, name := range all {
-		have[strings.ToLower(name)] = name
+		exact[strings.ToLower(name)] = name
+		if n := normalizeLabel(name); n != "" {
+			if _, exists := norm[n]; !exists {
+				norm[n] = name
+			}
+		}
 	}
 	var out []string
 	for _, l := range want {
-		real, ok := have[strings.ToLower(l)]
-		if !ok {
-			return nil, fmt.Errorf("%s has no label named %q", repo, l)
+		if real, ok := exact[strings.ToLower(l)]; ok {
+			out = append(out, real)
+			continue
 		}
-		out = append(out, real)
+		if real, ok := norm[normalizeLabel(l)]; ok {
+			out = append(out, real)
+			continue
+		}
+		return nil, fmt.Errorf("%s has no label named %q", repo, l)
 	}
 	return out, nil
 }
