@@ -132,7 +132,7 @@ const d=new DOMParser().parseFromString(await r.text(),"text/html");
 const n=d.getElementById("list");
 if(n)document.getElementById("list").innerHTML=n.innerHTML;
 }catch(e){}
-},30000);
+},5000);
 </script>
 {{end}}
 {{if .Issue}}{{with .Issue}}
