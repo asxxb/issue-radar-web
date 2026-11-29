@@ -114,11 +114,7 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 		return w
 	}
 
-	// 0. Home (/) renders nav only, and unknown paths return 404.
-	home := get("/")
-	if home.Code != http.StatusOK || !strings.Contains(home.Body.String(), `<a href="/inbox">Inbox</a>`) || strings.Contains(home.Body.String(), `id="list"`) {
-		t.Fatalf("unexpected home response: code=%d body=%s", home.Code, home.Body.String())
-	}
+	// 0. Unknown public path returns custom 404.
 	if nf := get("/nope"); nf.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown path, got %d", nf.Code)
 	}

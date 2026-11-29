@@ -425,16 +425,18 @@ func (w *Watcher) checkLabels(ctx context.Context, repo string, want []string) (
 	return out, nil
 }
 
+func isPrivatePath(path string) bool {
+	switch path {
+	case "/inbox", "/issue", "/repos", "/repos/add", "/repos/remove", "/discover", "/mine", "/marks", "/visitors":
+		return true
+	}
+	return false
+}
+
 func webHandler(w *Watcher) http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(rw, r)
-			return
-		}
-		render(rw, http.StatusOK, page{Title: "Home"})
-	})
+	registerPublicRoutes(mux)
 
 	mux.HandleFunc("/inbox", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -670,10 +672,17 @@ func webHandler(w *Watcher) http.Handler {
 
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		h := rw.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+		if isPrivatePath(r.URL.Path) {
+			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+			h.Set("Cache-Control", "no-store")
+		} else {
+			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+			if !strings.HasPrefix(r.URL.Path, "/static/") {
+				h.Set("Cache-Control", "no-store")
+			}
+		}
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		h.Set("Cache-Control", "no-store")
 		mux.ServeHTTP(rw, r)
 	})
 }
