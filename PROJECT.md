@@ -34,7 +34,7 @@ Self-hosted app that watches GitHub repos, sends ntfy alerts for new issues, and
 
 **Database tables:** `seen` (state: baseline, pending, sent, skipped; includes `found_at` and `created_at`), `baseline`, `etags`, `repos`. Existing databases migrate in place by adding `created_at` if missing, clearing `etags` once, and backfilling `created_at` on later polls without changing row state.
 
-**Routes:** `/` (inbox: issues created in the last 48 h, `?all=1`, `?sort=created|found`, `?repo=`), `/issue?repo=&n=`, `/repos` (`?name=` loads GitHub labels), `POST /repos/add`, `POST /repos/remove`
+**Routes:** `/` (inbox: issues created in the last 48 h, `?all=1`, `?sort=created|found`, `?repo=`), `/issue?repo=&n=`, `/repos` (`?name=` pre-fills a repo for editing), `POST /repos/add`, `POST /repos/remove`
 
 ## On the server
 | Item | Location |
@@ -62,7 +62,7 @@ Self-hosted app that watches GitHub repos, sends ntfy alerts for new issues, and
 - [x] Inbox: new or everything, SQL 48 h `created_at` cutoff (before `LIMIT 200`), sort (`Latest created` / `Latest found`) and repo filter via GET form, creation age, and empty-state messages
 - [x] Safe DB migration for `created_at` (adds column if missing, clears ETags once, backfills on later polls without repeat alerts)
 - [x] Issue page: description and first 100 comments as plain text, warnings, GitHub and contribution links
-- [x] Repos page: load all GitHub labels for a repo and pick via checkboxes (with search filter and pre-checked edit mode), priority, remove, no restart needed
+- [x] Repos page: preset label checkboxes (`good first issue`, `help wanted`, `bug`, `enhancement`, `documentation`, `first-timers-only`) + optional custom labels input, Edit pre-fill, priority, remove, label check, no restart needed
 - [x] Cross-site form protection, security headers, localhost-only listener
 
 ## Not implemented

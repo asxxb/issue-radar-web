@@ -207,17 +207,17 @@ VALUES ('o/r', 999, 'RecentWinner', 'https://x/999', 'bug', 0, 'sent', ?, ?)`, n
 	}
 }
 
-func TestRepoLabelPicker(t *testing.T) {
+func TestRepoPresetLabelsAndEdit(t *testing.T) {
 	gh := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/labels") {
-			fmt.Fprint(rw, `[{"name":"help wanted"},{"name":"bug"},{"name":"Good first issue"}]`)
+			fmt.Fprint(rw, `[{"name":"Help Wanted :octocat:"},{"name":"bug"},{"name":"Good first issue"}]`)
 			return
 		}
 		http.NotFound(rw, r)
 	}))
 	defer gh.Close()
 
-	s, err := openStore(filepath.Join(t.TempDir(), "picker.db"))
+	s, err := openStore(filepath.Join(t.TempDir(), "presets.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,48 +233,37 @@ func TestRepoLabelPicker(t *testing.T) {
 		return w
 	}
 
-	// 1. Load labels via GET /repos?name=... (normalizing GitHub URL).
-	res := do("GET", "/repos?name=https://github.com/o/r", nil)
-	if res.Code != http.StatusOK {
-		t.Fatalf("load labels status=%d body=%s", res.Code, res.Body.String())
-	}
-	body := res.Body.String()
-	for _, want := range []string{`value="bug"`, `value="Good first issue"`, `value="help wanted"`, `Select labels for o/r`} {
+	// 1. Default /repos shows preset checkboxes (good first issue pre-checked) and optional text input.
+	body := do("GET", "/repos", nil).Body.String()
+	for _, want := range []string{`value="good first issue" checked`, `value="help wanted"`, `value="bug"`, `name="labels"`} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("missing %q in label picker: %s", want, body)
+			t.Fatalf("missing %q in /repos: %s", want, body)
 		}
 	}
-	// Alphabetical order: bug before Good first issue before help wanted.
-	if !(strings.Index(body, `value="bug"`) < strings.Index(body, `value="Good first issue"`) &&
-		strings.Index(body, `value="Good first issue"`) < strings.Index(body, `value="help wanted"`)) {
-		t.Fatalf("expected alphabetical label ordering")
-	}
 
-	// 2. Submit selected checkboxes via POST /repos/add.
+	// 2. Submit preset checkboxes + custom label via POST /repos/add; GitHub spelling is preserved.
 	addRes := do("POST", "/repos/add", url.Values{
-		"name":     {"o/r"},
-		"label":    {"bug", "help wanted"},
+		"name":     {"https://github.com/o/r"},
+		"label":    {"good first issue", "bug"},
+		"labels":   {"help wanted :octocat:"},
 		"priority": {"on"},
 	})
 	if addRes.Code != http.StatusSeeOther {
-		t.Fatalf("add via checkboxes status=%d body=%s", addRes.Code, addRes.Body.String())
+		t.Fatalf("add via presets+custom status=%d body=%s", addRes.Code, addRes.Body.String())
 	}
 	repos, err := s.Repos()
-	if err != nil || len(repos) != 1 || !repos[0].Priority || strings.Join(repos[0].Labels, ",") != "bug,help wanted" {
+	if err != nil || len(repos) != 1 || !repos[0].Priority ||
+		strings.Join(repos[0].Labels, ",") != "Good first issue,bug,Help Wanted :octocat:" {
 		t.Fatalf("unexpected repos saved: %+v (err=%v)", repos, err)
 	}
 
-	// 3. Re-opening /repos?name=o/r pre-checks currently saved labels and priority.
+	// 3. Edit mode (/repos?name=o/r) pre-checks matching presets and puts non-preset labels in custom input.
 	editBody := do("GET", "/repos?name=o/r", nil).Body.String()
-	if !strings.Contains(editBody, `value="bug" checked`) ||
-		!strings.Contains(editBody, `value="help wanted" checked`) ||
-		strings.Contains(editBody, `value="Good first issue" checked`) ||
+	if !strings.Contains(editBody, `value="good first issue" checked`) ||
+		!strings.Contains(editBody, `value="bug" checked`) ||
+		strings.Contains(editBody, `value="help wanted" checked`) ||
+		!strings.Contains(editBody, `value="Help Wanted :octocat:"`) ||
 		!strings.Contains(editBody, `name="priority" checked`) {
-		t.Fatalf("expected saved labels and priority pre-checked: %s", editBody)
-	}
-
-	// 4. Invalid repo name returns 400 with clear error.
-	if c := do("GET", "/repos?name=bad", nil).Code; c != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid repo name, got %d", c)
+		t.Fatalf("expected saved presets, custom label, and priority pre-filled: %s", editBody)
 	}
 }
