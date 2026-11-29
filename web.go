@@ -104,35 +104,7 @@ var views = template.Must(template.New("page").Funcs(template.FuncMap{
 	},
 }).Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} · Issue Radar</title>
-<style>
-:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--text:#e6edf3;--dim:#8b949e;--link:#58a6ff;--warn:#d29922;--ok:#3fb950}
-*{box-sizing:border-box}body{margin:0 auto;max-width:760px;padding:16px;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-a{color:var(--link);text-decoration:none}nav{display:flex;gap:16px;align-items:center;margin-bottom:16px}nav b{margin-right:auto}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;overflow-wrap:anywhere}
-.dim{color:var(--dim);font-size:14px}.warn{color:var(--warn)}.ok{color:var(--ok)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monospace;margin:8px 0 0}
-input[type=text]{width:100%;padding:9px;margin:4px 0 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:16px}
-select{padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:15px}
-.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
-.labels{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);font-size:14px;cursor:pointer}
-.actions{display:flex;gap:8px;align-items:center;margin-top:8px}
-button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--dim)}
-.dot.g{background:var(--ok)}.dot.y{background:var(--warn)}
-.pill.on{border-color:var(--link);color:var(--link)}
-#list .card{cursor:pointer}
-.more{margin-top:8px;border-top:1px solid var(--line);padding-top:8px}
-.more pre{max-height:240px;overflow:auto}
-.stats{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px}
-.stats b{color:var(--text)}
-.pulse{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;animation:p 2s infinite}
-@keyframes p{50%{opacity:.3}}
-.spark{vertical-align:middle}.spark polyline{fill:none;stroke:var(--link);stroke-width:2;vector-effect:non-scaling-stroke}
-.acts{display:flex;gap:6px;margin-top:8px}
-.acts button{padding:4px 10px;font-size:13px}
-.acts button.on{border-color:var(--link);color:var(--link)}
-</style></head><body>
+<link rel="stylesheet" href="/static/poster.css"></head><body>
 <nav><b>📡 Issue Radar updated</b><a href="/inbox">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a><a href="/mine">Mine</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
@@ -672,14 +644,9 @@ func webHandler(w *Watcher) http.Handler {
 
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		h := rw.Header()
-		if isPrivatePath(r.URL.Path) {
-			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+		if isPrivatePath(r.URL.Path) || !strings.HasPrefix(r.URL.Path, "/static/") {
 			h.Set("Cache-Control", "no-store")
-		} else {
-			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
-			if !strings.HasPrefix(r.URL.Path, "/static/") {
-				h.Set("Cache-Control", "no-store")
-			}
 		}
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")

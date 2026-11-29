@@ -45,8 +45,8 @@ func TestPublicFoundationsP1(t *testing.T) {
 			t.Fatalf("GET %s: expected Cache-Control no-store, got %q", path, res.Header().Get("Cache-Control"))
 		}
 		body := res.Body.String()
-		if !strings.Contains(body, want) || !strings.Contains(body, "/static/dotgothic16.woff2") {
-			t.Fatalf("GET %s: missing %q or font ref: %s", path, want, body)
+		if !strings.Contains(body, want) || !strings.Contains(body, "/static/poster.css") {
+			t.Fatalf("GET %s: missing %q or stylesheet ref: %s", path, want, body)
 		}
 		if strings.Contains(body, `href="/inbox"`) {
 			t.Fatalf("GET %s: public page leaked private /inbox link", path)
@@ -62,22 +62,32 @@ func TestPublicFoundationsP1(t *testing.T) {
 		t.Fatalf("404 missing public CSP: %q", nf.Header().Get("Content-Security-Policy"))
 	}
 
-	// Private routes keep original CSP without font-src 'self'.
+	// Private routes keep existing directives while adding style-src 'self' and font-src 'self'.
 	for _, priv := range []string{"/inbox", "/repos", "/mine"} {
 		res := get(priv)
 		csp := res.Header().Get("Content-Security-Policy")
-		if strings.Contains(csp, "font-src") {
-			t.Fatalf("GET %s: private route should not add font-src, got %q", priv, csp)
+		if !strings.Contains(csp, "style-src 'self'") || !strings.Contains(csp, "font-src 'self'") || !strings.Contains(csp, "connect-src 'self'") {
+			t.Fatalf("GET %s: private route CSP missing expected directives, got %q", priv, csp)
+		}
+		if !strings.Contains(res.Body.String(), `href="/static/poster.css"`) {
+			t.Fatalf("GET %s: private route missing shared stylesheet link", priv)
 		}
 	}
 
-	// Static font and license served with long cache headers.
+	// Static font and stylesheet served with long cache headers and explicit Content-Type.
 	font := get("/static/dotgothic16.woff2")
 	if font.Code != http.StatusOK || len(font.Body.Bytes()) == 0 {
 		t.Fatalf("expected non-empty font, got code=%d len=%d", font.Code, len(font.Body.Bytes()))
 	}
 	if !strings.Contains(font.Header().Get("Cache-Control"), "max-age=31536000") || font.Header().Get("Content-Type") != "font/woff2" {
 		t.Fatalf("unexpected static font headers: %v", font.Header())
+	}
+	css := get("/static/poster.css")
+	if css.Code != http.StatusOK || !strings.Contains(css.Body.String(), "--paper:") || !strings.Contains(css.Body.String(), "--accent:") || !strings.Contains(css.Body.String(), "/static/dotgothic16.woff2") {
+		t.Fatalf("expected poster.css with design tokens and font ref, got code=%d", css.Code)
+	}
+	if !strings.Contains(css.Header().Get("Cache-Control"), "max-age=31536000") || !strings.Contains(css.Header().Get("Content-Type"), "text/css") {
+		t.Fatalf("unexpected static css headers: %v", css.Header())
 	}
 	if dir := get("/static/"); dir.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for /static/ directory, got %d", dir.Code)

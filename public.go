@@ -75,6 +75,8 @@ func registerPublicRoutes(mux *http.ServeMux) {
 		}
 		if strings.HasSuffix(r.URL.Path, ".woff2") {
 			rw.Header().Set("Content-Type", "font/woff2")
+		} else if strings.HasSuffix(r.URL.Path, ".css") {
+			rw.Header().Set("Content-Type", "text/css; charset=utf-8")
 		}
 		rw.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		staticHandler.ServeHTTP(rw, r)
