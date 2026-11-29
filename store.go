@@ -246,6 +246,7 @@ func (s *Store) RemoveRepo(name string) error {
 type Row struct {
 	Pending
 	State string
+	Mark  string
 }
 
 type ListOptions struct {
@@ -257,10 +258,13 @@ type ListOptions struct {
 // List returns issues created within the last 48 hours. Without All,
 // baseline issues are left out.
 func (s *Store) List(opts ListOptions) ([]Row, error) {
+	if err := s.ensureMarks(); err != nil {
+		return nil, err
+	}
 	cutoff := time.Now().Add(-inboxMaxAge).Unix()
-	orderBy := "created_at DESC, found_at DESC, number DESC"
+	orderBy := "created_at DESC, found_at DESC, s.number DESC"
 	if opts.Sort == "found" {
-		orderBy = "found_at DESC, created_at DESC, number DESC"
+		orderBy = "found_at DESC, created_at DESC, s.number DESC"
 	}
 	where := "created_at >= ?"
 	args := []any{cutoff}
@@ -269,10 +273,11 @@ func (s *Store) List(opts ListOptions) ([]Row, error) {
 		args = append(args, stateBaseline)
 	}
 	if opts.Repo != "" {
-		where += " AND repo = ? COLLATE NOCASE"
+		where += " AND s.repo = ? COLLATE NOCASE"
 		args = append(args, opts.Repo)
 	}
-	q := `SELECT repo, number, title, url, labels, comments, found_at, created_at, state FROM seen
+	q := `SELECT s.repo, s.number, s.title, s.url, s.labels, s.comments, s.found_at, s.created_at, s.state, COALESCE(m.status, '')
+FROM seen s LEFT JOIN marks m ON m.repo = s.repo AND m.number = s.number
 WHERE ` + where + ` ORDER BY ` + orderBy + ` LIMIT 200`
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -283,7 +288,78 @@ WHERE ` + where + ` ORDER BY ` + orderBy + ` LIMIT 200`
 	for rows.Next() {
 		var r Row
 		var at, created int64
-		if err := rows.Scan(&r.Repo, &r.Number, &r.Title, &r.URL, &r.Labels, &r.Comment, &at, &created, &r.State); err != nil {
+		if err := rows.Scan(&r.Repo, &r.Number, &r.Title, &r.URL, &r.Labels, &r.Comment, &at, &created, &r.State, &r.Mark); err != nil {
+			return nil, err
+		}
+		r.FoundAt = time.Unix(at, 0)
+		if created > 0 {
+			r.CreatedAt = time.Unix(created, 0)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DayCounts returns issues created per rolling 24 h window, oldest first.
+func (s *Store) DayCounts(days int) ([]int, error) {
+	now := time.Now().Unix()
+	rows, err := s.db.Query(`SELECT (? - created_at) / 86400, COUNT(*) FROM seen
+WHERE created_at > ? GROUP BY 1`, now, now-int64(days)*86400)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int, days)
+	for rows.Next() {
+		var d, n int
+		if err := rows.Scan(&d, &n); err != nil {
+			return nil, err
+		}
+		if d >= 0 && d < days {
+			out[days-1-d] = n
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ensureMarks() error {
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS marks (
+repo TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL, status TEXT NOT NULL,
+updated_at INTEGER NOT NULL, PRIMARY KEY (repo, number))`)
+	return err
+}
+
+// SetMark stores one status per issue; an empty status removes the mark.
+func (s *Store) SetMark(repo string, n int, status string) error {
+	if err := s.ensureMarks(); err != nil {
+		return err
+	}
+	if status == "" {
+		_, err := s.db.Exec(`DELETE FROM marks WHERE repo = ? AND number = ?`, repo, n)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO marks (repo, number, status, updated_at) VALUES (?, ?, ?, ?)`,
+		repo, n, status, time.Now().Unix())
+	return err
+}
+
+// ListMarked returns issues you marked, newest mark first. An empty status means all.
+func (s *Store) ListMarked(status string) ([]Row, error) {
+	if err := s.ensureMarks(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT s.repo, s.number, s.title, s.url, s.labels, s.comments, s.found_at, s.created_at, s.state, m.status
+FROM marks m JOIN seen s ON m.repo = s.repo AND m.number = s.number
+WHERE (? = '' OR m.status = ?) ORDER BY m.updated_at DESC LIMIT 200`, status, status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Row
+	for rows.Next() {
+		var r Row
+		var at, created int64
+		if err := rows.Scan(&r.Repo, &r.Number, &r.Title, &r.URL, &r.Labels, &r.Comment, &at, &created, &r.State, &r.Mark); err != nil {
 			return nil, err
 		}
 		r.FoundAt = time.Unix(at, 0)

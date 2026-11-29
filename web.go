@@ -55,6 +55,8 @@ var presetLabels = []string{
 	"first-timers-only",
 }
 
+var validMark = map[string]bool{"saved": true, "working": true, "skipped": true, "clear": true}
+
 type labelOption struct {
 	Name    string
 	Checked bool
@@ -78,10 +80,14 @@ type page struct {
 	Warnings     []string
 	Checked      bool
 	Found        []discoverRepo
+	Spark        string
+	Week         int
+	Status       string
 }
 
 var views = template.Must(template.New("page").Funcs(template.FuncMap{
 	"join": strings.Join,
+	"unix": func(t time.Time) int64 { return t.Unix() },
 	"ago": func(t time.Time) string {
 		d := time.Since(t)
 		if d < 0 {
@@ -112,8 +118,22 @@ select{padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid 
 .pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);font-size:14px;cursor:pointer}
 .actions{display:flex;gap:8px;align-items:center;margin-top:8px}
 button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--dim)}
+.dot.g{background:var(--ok)}.dot.y{background:var(--warn)}
+.pill.on{border-color:var(--link);color:var(--link)}
+#list .card{cursor:pointer}
+.more{margin-top:8px;border-top:1px solid var(--line);padding-top:8px}
+.more pre{max-height:240px;overflow:auto}
+.stats{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px}
+.stats b{color:var(--text)}
+.pulse{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;animation:p 2s infinite}
+@keyframes p{50%{opacity:.3}}
+.spark{vertical-align:middle}.spark polyline{fill:none;stroke:var(--link);stroke-width:2;vector-effect:non-scaling-stroke}
+.acts{display:flex;gap:6px;margin-top:8px}
+.acts button{padding:4px 10px;font-size:13px}
+.acts button.on{border-color:var(--link);color:var(--link)}
 </style></head><body>
-<nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a></nav>
+<nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a><a href="/mine">Mine</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
 <p class="dim">{{if .All}}Showing everything (last 48 h) · <a href="{{.ToggleURL}}">only new</a>{{else}}New in the last 48 h · <a href="{{.ToggleURL}}">show everything</a>{{end}}</p>
@@ -129,27 +149,99 @@ button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px s
 </select>
 <button type="submit">Apply</button>
 </form>
-<div id="list">{{range .Rows}}<div class="card"><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
-<div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div></div>
+<div class="stats dim"><span><b id="s-new">0</b> new in 24 h</span><span><b id="s-show">0</b> shown</span><span><b>{{len .RepoOptions}}</b> repos watched</span><span><i class="pulse"></i>checked <b id="s-ago">just now</b></span></div>
+{{if .Spark}}<div class="dim"><svg class="spark" viewBox="0 0 100 30" width="140" height="30" preserveAspectRatio="none" role="img" aria-label="Issues created per day, last 7 days"><polyline points="{{.Spark}}"/></svg> {{.Week}} issues in 7 days</div>{{end}}
+<div id="heat" class="labels"></div>
+<input type="text" id="q" placeholder="Filter by title, repo or label…" autocomplete="off" autocapitalize="off">
+<div class="labels"><button type="button" id="fresh" class="pill">&lt; 2 h old</button></div>
+<div id="list">{{range .Rows}}<div class="card" data-created="{{unix .CreatedAt}}" data-repo="{{.Repo}}" data-mark="{{.Mark}}"><span class="dot"></span><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
+<div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div>
+<div class="acts" data-repo="{{.Repo}}" data-n="{{.Number}}"><button type="button" data-s="saved">Save</button><button type="button" data-s="working">Working</button><button type="button" data-s="skipped">Skip</button></div></div>
 {{else}}<div class="card dim">{{if .Repo}}No {{if not .All}}new {{end}}issues for {{.Repo}} created in the last 48 hours.{{else}}No {{if not .All}}new {{end}}issues created in the last 48 hours.{{end}}</div>{{end}}</div>
 <script>
 const list=()=>document.getElementById("list");
 const hrefs=el=>new Set([...el.querySelectorAll("a[href^='/issue']")].map(a=>a.getAttribute("href")));
 let known=hrefs(list()),fresh=0;
+const q=document.getElementById("q");
+let onlyFresh=false;
+const marks=new Map();
+const mk=c=>{const a=c.querySelector(".acts");return a?a.dataset.repo+"#"+a.dataset.n:"";};
+const seed=()=>{for(const c of list().children){if(!c.querySelector(".acts"))continue;const m=c.dataset.mark;if(m)marks.set(mk(c),m);else marks.delete(mk(c));}};
+seed();
+const apply=()=>{const t=q.value.trim().toLowerCase(),now=Date.now()/1000;for(const c of list().children){const age=now-(+c.dataset.created||0),d=c.querySelector(".dot");if(d)d.className="dot "+(age<3600?"g":age<21600?"y":"");c.hidden=(!!t&&!c.textContent.toLowerCase().includes(t))||(onlyFresh&&age>7200)||marks.get(mk(c))==="skipped";}};
+q.addEventListener("input",apply);
+document.getElementById("fresh").addEventListener("click",e=>{onlyFresh=!onlyFresh;e.currentTarget.classList.toggle("on",onlyFresh);apply();});
+apply();
 const base=document.title;
 document.addEventListener("visibilitychange",()=>{if(!document.hidden){fresh=0;document.title=base;}});
+list().addEventListener("click",async e=>{
+const c=e.target.closest(".card");
+if(!c||e.target.closest("a,button"))return;
+const old=c.querySelector(".more");
+if(old){old.remove();return;}
+const a=c.querySelector("a[href^='/issue']");
+if(!a)return;
+const m=document.createElement("div");m.className="more";m.textContent="Loading…";c.appendChild(m);
+try{
+const r=await fetch(a.getAttribute("href"),{cache:"no-store"});
+const d=new DOMParser().parseFromString(await r.text(),"text/html");
+m.textContent="";
+for(const w of d.querySelectorAll(".card.warn,.card.ok")){const p=document.createElement("div");p.className=w.classList.contains("warn")?"warn":"ok";p.textContent=w.textContent;m.appendChild(p);}
+const b=d.querySelector(".card pre");
+const pre=document.createElement("pre");pre.textContent=b?b.textContent.slice(0,1500):"No description.";m.appendChild(pre);
+}catch(err){m.textContent="Could not load preview.";}
+});
 setInterval(async()=>{
 try{
 const r=await fetch(location.href,{cache:"no-store"});
 if(!r.ok)return;
+last=Date.now();
 const d=new DOMParser().parseFromString(await r.text(),"text/html");
 const n=d.getElementById("list");
 if(!n)return;
 for(const h of hrefs(n)){if(!known.has(h)){known.add(h);if(document.hidden)fresh++;}}
-list().innerHTML=n.innerHTML;
+list().innerHTML=n.innerHTML;seed();paint();apply();heat();
 if(fresh)document.title="("+fresh+") "+base;
 }catch(e){}
 },30000);
+let last=Date.now();
+const $=id=>document.getElementById(id);
+const stats=()=>{
+const now=Date.now()/1000;let n=0,s=0;
+for(const c of list().children){
+if(!c.dataset.created)continue;
+if(now-c.dataset.created<86400)n++;
+if(!c.hidden)s++;
+}
+$("s-new").textContent=n;$("s-show").textContent=s;
+const a=Math.round((Date.now()-last)/1000);
+$("s-ago").textContent=a<5?"just now":a<60?a+" s ago":Math.floor(a/60)+" min ago";
+};
+setInterval(stats,1000);stats();
+const heat=()=>{
+const m={};
+for(const c of list().children){const r=c.dataset.repo;if(r)m[r]=(m[r]||0)+1;}
+const h=$("heat");h.textContent="";
+Object.entries(m).sort((a,b)=>b[1]-a[1]).slice(0,8).forEach(([r,n])=>{
+const b=document.createElement("button");b.type="button";b.className="pill";b.textContent=r+" · "+n;
+b.onclick=()=>{q.value=q.value===r?"":r;apply();};
+h.appendChild(b);
+});
+};
+heat();
+const paint=()=>{for(const c of list().children){const a=c.querySelector(".acts");if(!a)continue;const s=marks.get(mk(c));for(const b of a.children)b.classList.toggle("on",b.dataset.s===s);}};
+paint();
+list().addEventListener("click",async e=>{
+const b=e.target.closest(".acts button");if(!b)return;
+const c=b.closest(".card"),a=b.parentElement,k=mk(c);
+const s=marks.get(k)===b.dataset.s?"clear":b.dataset.s;
+try{
+const r=await fetch("/marks",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({repo:a.dataset.repo,n:a.dataset.n,status:s})});
+if(!r.ok)return;
+if(s==="clear")marks.delete(k);else marks.set(k,b.dataset.s);
+paint();apply();stats();
+}catch(err){}
+});
 </script>
 {{end}}
 {{if .Issue}}{{with .Issue}}
@@ -192,7 +284,47 @@ if(fresh)document.title="("+fresh+") "+base;
 </form></div>
 {{else}}<div class="card dim">No repositories found.</div>{{end}}
 {{end}}
+{{if eq .Title "Mine"}}
+<p class="dim"><a href="/mine">All</a> · <a href="/mine?status=saved">Saved</a> · <a href="/mine?status=working">Working</a> · <a href="/mine?status=skipped">Skipped</a>{{if .Status}} · showing {{.Status}}{{end}}</p>
+{{range .Rows}}<div class="card"><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
+<div class="dim">{{.Repo}} #{{.Number}} · {{.Mark}} · {{.State}}</div>
+<div class="acts" data-repo="{{.Repo}}" data-n="{{.Number}}">
+<button type="button" data-s="saved" class="{{if eq .Mark "saved"}}on{{end}}">Save</button>
+<button type="button" data-s="working" class="{{if eq .Mark "working"}}on{{end}}">Working</button>
+<button type="button" data-s="skipped" class="{{if eq .Mark "skipped"}}on{{end}}">Skip</button>
+<button type="button" data-s="clear">Remove</button></div></div>
+{{else}}<div class="card dim">Nothing marked here yet.</div>{{end}}
+<script>
+document.addEventListener("click",async e=>{
+const b=e.target.closest(".acts button");if(!b)return;
+const a=b.parentElement;
+const s=b.classList.contains("on")?"clear":b.dataset.s;
+try{
+const r=await fetch("/marks",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({repo:a.dataset.repo,n:a.dataset.n,status:s})});
+if(r.ok)location.reload();
+}catch(err){}
+});
+</script>
+{{end}}
 </body></html>`))
+
+// sparkPoints turns daily counts into SVG polyline points (viewBox 0 0 100 30).
+func sparkPoints(c []int) string {
+	if len(c) < 2 {
+		return ""
+	}
+	max := 1
+	for _, v := range c {
+		if v > max {
+			max = v
+		}
+	}
+	var b strings.Builder
+	for i, v := range c {
+		fmt.Fprintf(&b, "%d,%d ", i*100/(len(c)-1), 28-v*26/max)
+	}
+	return strings.TrimSpace(b.String())
+}
 
 func render(rw http.ResponseWriter, status int, p page) {
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -331,6 +463,14 @@ func webHandler(w *Watcher) http.Handler {
 		var err error
 		if p.RepoOptions, err = w.Store.RepoNames(); err != nil {
 			p.Error = err.Error()
+		}
+		if counts, err := w.Store.DayCounts(7); err != nil {
+			p.Error = err.Error()
+		} else {
+			p.Spark = sparkPoints(counts)
+			for _, n := range counts {
+				p.Week += n
+			}
 		}
 		if p.Rows, err = w.Store.List(ListOptions{All: p.All, Sort: p.Sort, Repo: p.Repo}); err != nil {
 			p.Error = err.Error()
@@ -480,6 +620,47 @@ func webHandler(w *Watcher) http.Handler {
 			p.Error = "Could not search GitHub: " + err.Error()
 		}
 		p.Found = res.Items
+		render(rw, http.StatusOK, p)
+	})
+
+	mux.HandleFunc("/marks", func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !sameOrigin(r) {
+			http.Error(rw, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(rw, r.Body, 4096)
+		if err := r.ParseForm(); err != nil {
+			http.Error(rw, "bad request", http.StatusBadRequest)
+			return
+		}
+		repo, status := r.PostFormValue("repo"), r.PostFormValue("status")
+		n, err := strconv.Atoi(r.PostFormValue("n"))
+		if err != nil || n < 1 || !repoName.MatchString(repo) || !validMark[status] {
+			http.Error(rw, "bad request", http.StatusBadRequest)
+			return
+		}
+		if status == "clear" {
+			status = ""
+		}
+		if err := w.Store.SetMark(repo, n, status); err != nil {
+			log.Print(err)
+			http.Error(rw, "could not save", http.StatusInternalServerError)
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("/mine", func(rw http.ResponseWriter, r *http.Request) {
+		status := r.URL.Query().Get("status")
+		if status != "saved" && status != "working" && status != "skipped" {
+			status = ""
+		}
+		p := page{Title: "Mine", Status: status}
+		rows, err := w.Store.ListMarked(status)
+		if err != nil {
+			p.Error = err.Error()
+		}
+		p.Rows = rows
 		render(rw, http.StatusOK, p)
 	})
 

@@ -123,8 +123,14 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 		t.Fatalf("missing security headers: %v", res.Header())
 	}
 	body := res.Body.String()
-	if !strings.Contains(body, `<div id="list">`) || !strings.Contains(body, `fetch(location.href,{cache:"no-store"})`) || !strings.Contains(body, `visibilitychange`) {
-		t.Fatalf("expected auto-refresh list wrapper and script: %s", body)
+	if !strings.Contains(body, `id="q"`) || !strings.Contains(body, `id="fresh"`) || !strings.Contains(body, `id="heat"`) || !strings.Contains(body, `id="s-new"`) || !strings.Contains(body, `<b>2</b> repos watched`) || !strings.Contains(body, `<svg class="spark"`) || !strings.Contains(body, `5 issues in 7 days`) || !strings.Contains(body, `data-created="`) || !strings.Contains(body, `data-repo="`) || !strings.Contains(body, `data-mark="`) || !strings.Contains(body, `<div class="acts"`) || !strings.Contains(body, `fetch("/marks"`) || !strings.Contains(body, `<span class="dot"></span>`) || !strings.Contains(body, `<div id="list">`) || !strings.Contains(body, `fetch(location.href,{cache:"no-store"})`) || !strings.Contains(body, `visibilitychange`) || !strings.Contains(body, `list().innerHTML=n.innerHTML;seed();paint();apply();heat();`) || !strings.Contains(body, `list().addEventListener("click"`) {
+		t.Fatalf("expected marks persistence, sparkline, stats strip, heat list, live filter bar, freshness dots, expandable cards, auto-refresh list wrapper, and script: %s", body)
+	}
+	if err := s.SetMark("alpha/one", 10, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if marked := get("/").Body.String(); !strings.Contains(marked, `data-repo="alpha/one" data-mark="saved"`) {
+		t.Fatalf("expected persisted data-mark=\"saved\" on reload: %s", marked)
 	}
 	if !strings.Contains(body, "CreatedNewest") || !strings.Contains(body, "FoundNewest") {
 		t.Fatalf("missing recent issues in default inbox: %s", body)
@@ -308,5 +314,128 @@ func TestDiscoverPage(t *testing.T) {
 		!strings.Contains(body, `<input type="hidden" name="label" value="good first issue">`) ||
 		!strings.Contains(body, `+ Add to watch`) {
 		t.Fatalf("unexpected discover body: %s", body)
+	}
+}
+
+func TestMarksEndpoint(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "marks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	h := webHandler(&Watcher{GH: &GitHub{Base: "https://api.github.com"}, Store: s})
+	post := func(origin string, form url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/marks", strings.NewReader(form.Encode()))
+		r.Host = "127.0.0.1:3001"
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// Missing origin -> 403.
+	if c := post("", url.Values{"repo": {"o/r"}, "n": {"123"}, "status": {"saved"}}).Code; c != http.StatusForbidden {
+		t.Fatalf("expected 403 without origin, got %d", c)
+	}
+	// Invalid status -> 400.
+	if c := post("http://127.0.0.1:3001", url.Values{"repo": {"o/r"}, "n": {"123"}, "status": {"bogus"}}).Code; c != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bogus status, got %d", c)
+	}
+	// Save -> 204, one row in marks.
+	if c := post("http://127.0.0.1:3001", url.Values{"repo": {"o/r"}, "n": {"123"}, "status": {"saved"}}).Code; c != http.StatusNoContent {
+		t.Fatalf("expected 204 on saved, got %d", c)
+	}
+	var count int
+	var status string
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(status) FROM marks WHERE repo='o/r' AND number=123`).Scan(&count, &status); err != nil || count != 1 || status != "saved" {
+		t.Fatalf("expected 1 saved row, got count=%d status=%q err=%v", count, status, err)
+	}
+	// Update -> working -> 204, still one row.
+	if c := post("http://127.0.0.1:3001", url.Values{"repo": {"o/r"}, "n": {"123"}, "status": {"working"}}).Code; c != http.StatusNoContent {
+		t.Fatalf("expected 204 on working, got %d", c)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(status) FROM marks WHERE repo='o/r' AND number=123`).Scan(&count, &status); err != nil || count != 1 || status != "working" {
+		t.Fatalf("expected 1 working row, got count=%d status=%q err=%v", count, status, err)
+	}
+	// Clear -> 204, row removed.
+	if c := post("http://127.0.0.1:3001", url.Values{"repo": {"o/r"}, "n": {"123"}, "status": {"clear"}}).Code; c != http.StatusNoContent {
+		t.Fatalf("expected 204 on clear, got %d", c)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM marks`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expected 0 rows after clear, got %d (err=%v)", count, err)
+	}
+}
+
+func TestMinePage(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "mine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Now()
+	insert := func(num int, title string, createdAt time.Time) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at, created_at)
+VALUES ('o/r', ?, ?, 'https://x', 'bug', 0, 'sent', ?, ?)`, num, title, now.Unix(), createdAt.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, "SavedRecent", now.Add(-2*time.Hour))
+	insert(2, "WorkingOld", now.Add(-100*time.Hour)) // older than 48h, still visible on /mine
+	insert(3, "SkippedRecent", now.Add(-1*time.Hour))
+
+	if err := s.SetMark("o/r", 1, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMark("o/r", 2, "working"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMark("o/r", 3, "skipped"); err != nil {
+		t.Fatal(err)
+	}
+
+	h := webHandler(&Watcher{GH: &GitHub{Base: "https://api.github.com"}, Store: s})
+	get := func(path string) string {
+		r := httptest.NewRequest("GET", path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+
+	allBody := get("/mine")
+	for _, want := range []string{`<a href="/mine">Mine</a>`, "SavedRecent", "WorkingOld", "SkippedRecent", `data-s="saved" class="on"`, `data-s="working" class="on"`, `data-s="skipped" class="on"`} {
+		if !strings.Contains(allBody, want) {
+			t.Fatalf("missing %q in /mine: %s", want, allBody)
+		}
+	}
+
+	savedBody := get("/mine?status=saved")
+	if !strings.Contains(savedBody, "SavedRecent") || strings.Contains(savedBody, "WorkingOld") || strings.Contains(savedBody, "SkippedRecent") || !strings.Contains(savedBody, "showing saved") {
+		t.Fatalf("unexpected /mine?status=saved: %s", savedBody)
+	}
+
+	// Un-skip #3 via /marks clear, verify it leaves /mine?status=skipped and has empty mark on inbox.
+	r := httptest.NewRequest(http.MethodPost, "/marks", strings.NewReader(url.Values{"repo": {"o/r"}, "n": {"3"}, "status": {"clear"}}.Encode()))
+	r.Host = "127.0.0.1:3001"
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://127.0.0.1:3001")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("clear mark status=%d", w.Code)
+	}
+	if skippedBody := get("/mine?status=skipped"); !strings.Contains(skippedBody, "Nothing marked here yet.") {
+		t.Fatalf("expected empty skipped list after clear: %s", skippedBody)
+	}
+	if inboxBody := get("/"); !strings.Contains(inboxBody, `data-repo="o/r" data-mark=""><span class="dot"></span><a href="/issue?repo=o%2fr&n=3">SkippedRecent</a>`) {
+		t.Fatalf("expected un-skipped #3 back on inbox with empty data-mark: %s", inboxBody)
 	}
 }
