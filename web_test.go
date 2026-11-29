@@ -119,10 +119,13 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 	if res.Code != http.StatusOK {
 		t.Fatalf("status=%d", res.Code)
 	}
-	if res.Header().Get("Content-Security-Policy") == "" || res.Header().Get("X-Content-Type-Options") != "nosniff" {
+	if !strings.Contains(res.Header().Get("Content-Security-Policy"), "connect-src 'self'") || res.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("missing security headers: %v", res.Header())
 	}
 	body := res.Body.String()
+	if !strings.Contains(body, `<div id="list">`) || !strings.Contains(body, `fetch(location.href,{cache:"no-store"})`) {
+		t.Fatalf("expected auto-refresh list wrapper and script: %s", body)
+	}
 	if !strings.Contains(body, "CreatedNewest") || !strings.Contains(body, "FoundNewest") {
 		t.Fatalf("missing recent issues in default inbox: %s", body)
 	}

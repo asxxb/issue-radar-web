@@ -119,9 +119,21 @@ button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px s
 </select>
 <button type="submit">Apply</button>
 </form>
-{{range .Rows}}<div class="card"><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
+<div id="list">{{range .Rows}}<div class="card"><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
 <div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div></div>
-{{else}}<div class="card dim">{{if .Repo}}No {{if not .All}}new {{end}}issues for {{.Repo}} created in the last 48 hours.{{else}}No {{if not .All}}new {{end}}issues created in the last 48 hours.{{end}}</div>{{end}}
+{{else}}<div class="card dim">{{if .Repo}}No {{if not .All}}new {{end}}issues for {{.Repo}} created in the last 48 hours.{{else}}No {{if not .All}}new {{end}}issues created in the last 48 hours.{{end}}</div>{{end}}</div>
+<script>
+setInterval(async()=>{
+if(document.hidden)return;
+try{
+const r=await fetch(location.href,{cache:"no-store"});
+if(!r.ok)return;
+const d=new DOMParser().parseFromString(await r.text(),"text/html");
+const n=d.getElementById("list");
+if(n)document.getElementById("list").innerHTML=n.innerHTML;
+}catch(e){}
+},30000);
+</script>
 {{end}}
 {{if .Issue}}{{with .Issue}}
 <h2>{{.Title}}</h2>
@@ -427,7 +439,7 @@ func webHandler(w *Watcher) http.Handler {
 
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		h := rw.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
