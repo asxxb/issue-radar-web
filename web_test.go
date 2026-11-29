@@ -206,3 +206,75 @@ VALUES ('o/r', 999, 'RecentWinner', 'https://x/999', 'bug', 0, 'sent', ?, ?)`, n
 		t.Fatalf("expected only RecentWinner (48h filter before LIMIT 200), got %+v", rows)
 	}
 }
+
+func TestRepoLabelPicker(t *testing.T) {
+	gh := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/labels") {
+			fmt.Fprint(rw, `[{"name":"help wanted"},{"name":"bug"},{"name":"Good first issue"}]`)
+			return
+		}
+		http.NotFound(rw, r)
+	}))
+	defer gh.Close()
+
+	s, err := openStore(filepath.Join(t.TempDir(), "picker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	h := webHandler(&Watcher{GH: &GitHub{Base: gh.URL, HTTP: gh.Client()}, Store: s})
+	do := func(method, path string, form url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Load labels via GET /repos?name=... (normalizing GitHub URL).
+	res := do("GET", "/repos?name=https://github.com/o/r", nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("load labels status=%d body=%s", res.Code, res.Body.String())
+	}
+	body := res.Body.String()
+	for _, want := range []string{`value="bug"`, `value="Good first issue"`, `value="help wanted"`, `Select labels for o/r`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in label picker: %s", want, body)
+		}
+	}
+	// Alphabetical order: bug before Good first issue before help wanted.
+	if !(strings.Index(body, `value="bug"`) < strings.Index(body, `value="Good first issue"`) &&
+		strings.Index(body, `value="Good first issue"`) < strings.Index(body, `value="help wanted"`)) {
+		t.Fatalf("expected alphabetical label ordering")
+	}
+
+	// 2. Submit selected checkboxes via POST /repos/add.
+	addRes := do("POST", "/repos/add", url.Values{
+		"name":     {"o/r"},
+		"label":    {"bug", "help wanted"},
+		"priority": {"on"},
+	})
+	if addRes.Code != http.StatusSeeOther {
+		t.Fatalf("add via checkboxes status=%d body=%s", addRes.Code, addRes.Body.String())
+	}
+	repos, err := s.Repos()
+	if err != nil || len(repos) != 1 || !repos[0].Priority || strings.Join(repos[0].Labels, ",") != "bug,help wanted" {
+		t.Fatalf("unexpected repos saved: %+v (err=%v)", repos, err)
+	}
+
+	// 3. Re-opening /repos?name=o/r pre-checks currently saved labels and priority.
+	editBody := do("GET", "/repos?name=o/r", nil).Body.String()
+	if !strings.Contains(editBody, `value="bug" checked`) ||
+		!strings.Contains(editBody, `value="help wanted" checked`) ||
+		strings.Contains(editBody, `value="Good first issue" checked`) ||
+		!strings.Contains(editBody, `name="priority" checked`) {
+		t.Fatalf("expected saved labels and priority pre-checked: %s", editBody)
+	}
+
+	// 4. Invalid repo name returns 400 with clear error.
+	if c := do("GET", "/repos?name=bad", nil).Code; c != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid repo name, got %d", c)
+	}
+}

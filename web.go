@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,11 @@ type comment struct {
 	User struct{ Login string }
 }
 
+type labelOption struct {
+	Name    string
+	Checked bool
+}
+
 type page struct {
 	Title, Error string
 	All          bool
@@ -42,6 +48,8 @@ type page struct {
 	Rows         []Row
 	Repos        []Repo
 	RepoOptions  []string
+	LabelOptions []labelOption
+	Priority     bool
 	Repo         string
 	ToggleURL    string
 	Issue        *issueDetail
@@ -79,6 +87,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monos
 input[type=text]{width:100%;padding:9px;margin:4px 0 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:16px}
 select{padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:15px}
 .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.labels{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);font-size:14px;cursor:pointer}
+.actions{display:flex;gap:8px;align-items:center;margin-top:8px}
 button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
 </style></head><body>
 <nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a></nav>
@@ -117,13 +128,31 @@ button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px s
 {{if .More}}<p class="dim">More comments are on GitHub.</p>{{end}}
 {{end}}
 {{if eq .Title "Repos"}}
+<form class="card" method="get" action="/repos">
+<label>Repository (owner/name or GitHub link)<input type="text" name="name" value="{{.Repo}}" required autocapitalize="off" placeholder="facebook/react"></label>
+<button type="submit">Load labels</button>
+</form>
+{{if .LabelOptions}}
 <form class="card" method="post" action="/repos/add">
-<label>Repository (owner/name or GitHub link)<input type="text" name="name" required autocapitalize="off" placeholder="react/react-native"></label>
-<label>Labels, separated by commas<input type="text" name="labels" required value="good first issue" autocapitalize="off"></label>
-<label><input type="checkbox" name="priority"> Priority (check every minute)</label><p><button>Add or update</button></p></form>
+<input type="hidden" name="name" value="{{.Repo}}">
+<p><b>Select labels for {{.Repo}}</b></p>
+<input type="text" id="label-filter" placeholder="Filter labels..." aria-label="Filter labels">
+<div class="labels" id="label-list">
+{{range .LabelOptions}}<label class="pill"><input type="checkbox" name="label" value="{{.Name}}"{{if .Checked}} checked{{end}}> <span>{{.Name}}</span></label>{{end}}
+</div>
+<p><label><input type="checkbox" name="priority"{{if .Priority}} checked{{end}}> Priority (check every minute)</label></p>
+<p><button type="submit">Add or update</button></p>
+</form>
+<script>
+(function(){var f=document.getElementById('label-filter'),l=document.getElementById('label-list');if(!f||!l)return;f.addEventListener('input',function(){var q=f.value.toLowerCase();l.querySelectorAll('.pill').forEach(function(p){p.style.display=p.textContent.toLowerCase().indexOf(q)===-1?'none':'';});});})();
+</script>
+{{else if .Repo}}
+{{if not .Error}}<div class="card dim">No labels found on {{.Repo}}.</div>{{end}}
+{{end}}
 {{range .Repos}}<div class="card"><b>{{.Name}}</b>
 <div class="dim">{{join .Labels ", "}} · every {{if .Priority}}1 min{{else}}4 min{{end}}</div>
-<form method="post" action="/repos/remove" onsubmit="return confirm('Stop watching this repo?')"><input type="hidden" name="name" value="{{.Name}}"><button>Remove</button></form></div>{{end}}
+<div class="actions"><a class="btn" href="/repos?name={{.Name}}">Edit labels</a>
+<form method="post" action="/repos/remove" onsubmit="return confirm('Stop watching this repo?')"><input type="hidden" name="name" value="{{.Name}}"><button>Remove</button></form></div></div>{{end}}
 {{end}}
 </body></html>`))
 
@@ -152,9 +181,16 @@ func (w *Watcher) getJSON(ctx context.Context, u string, v any) (next string, er
 	return res.next, json.Unmarshal(res.body, v)
 }
 
-// checkLabels returns the repo's own spelling of each wanted label.
-func (w *Watcher) checkLabels(ctx context.Context, repo string, want []string) ([]string, error) {
-	have := map[string]string{}
+func normalizeRepo(raw string) string {
+	name := strings.TrimSpace(raw)
+	name = strings.TrimPrefix(name, "https://github.com/")
+	name = strings.TrimPrefix(name, "http://github.com/")
+	return strings.TrimSuffix(strings.Trim(name, "/"), ".git")
+}
+
+// fetchLabels returns all label names on a GitHub repository, sorted A-Z.
+func (w *Watcher) fetchLabels(ctx context.Context, repo string) ([]string, error) {
+	var out []string
 	for u := w.GH.Base + "/repos/" + repo + "/labels?per_page=100"; u != ""; {
 		var ls []struct{ Name string }
 		next, err := w.getJSON(ctx, u, &ls)
@@ -162,9 +198,25 @@ func (w *Watcher) checkLabels(ctx context.Context, repo string, want []string) (
 			return nil, err
 		}
 		for _, l := range ls {
-			have[strings.ToLower(l.Name)] = l.Name
+			out = append(out, l.Name)
 		}
 		u = next
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i]) < strings.ToLower(out[j])
+	})
+	return out, nil
+}
+
+// checkLabels returns the repo's own spelling of each wanted label.
+func (w *Watcher) checkLabels(ctx context.Context, repo string, want []string) ([]string, error) {
+	all, err := w.fetchLabels(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]string, len(all))
+	for _, name := range all {
+		have[strings.ToLower(name)] = name
 	}
 	var out []string
 	for _, l := range want {
@@ -257,7 +309,46 @@ func webHandler(w *Watcher) http.Handler {
 		}
 		render(rw, status, page{Title: "Repos", Repos: list, Error: msg})
 	}
-	mux.HandleFunc("/repos", func(rw http.ResponseWriter, r *http.Request) { repos(rw, http.StatusOK, "") })
+	mux.HandleFunc("/repos", func(rw http.ResponseWriter, r *http.Request) {
+		list, err := w.Store.Repos()
+		if err != nil {
+			render(rw, http.StatusOK, page{Title: "Repos", Error: err.Error()})
+			return
+		}
+		p := page{Title: "Repos", Repos: list}
+		rawName := strings.TrimSpace(r.URL.Query().Get("name"))
+		if rawName == "" {
+			render(rw, http.StatusOK, p)
+			return
+		}
+		name := normalizeRepo(rawName)
+		if !repoName.MatchString(name) {
+			p.Error = "enter owner/name or a GitHub repository link"
+			render(rw, http.StatusBadRequest, p)
+			return
+		}
+		p.Repo = name
+		labels, err := w.fetchLabels(r.Context(), name)
+		if err != nil {
+			p.Error = "Could not load labels: " + err.Error()
+			render(rw, http.StatusBadGateway, p)
+			return
+		}
+		checked := map[string]bool{}
+		for _, existing := range list {
+			if strings.EqualFold(existing.Name, name) {
+				p.Priority = existing.Priority
+				for _, l := range existing.Labels {
+					checked[strings.ToLower(l)] = true
+				}
+				break
+			}
+		}
+		for _, l := range labels {
+			p.LabelOptions = append(p.LabelOptions, labelOption{Name: l, Checked: checked[strings.ToLower(l)]})
+		}
+		render(rw, http.StatusOK, p)
+	})
 
 	change := func(path string, fn func(*http.Request) error) {
 		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
@@ -265,7 +356,7 @@ func webHandler(w *Watcher) http.Handler {
 				http.Error(rw, "forbidden", http.StatusForbidden)
 				return
 			}
-			r.Body = http.MaxBytesReader(rw, r.Body, 4096)
+			r.Body = http.MaxBytesReader(rw, r.Body, 16384)
 			if err := fn(r); err != nil {
 				repos(rw, http.StatusBadRequest, err.Error())
 				return
@@ -274,16 +365,26 @@ func webHandler(w *Watcher) http.Handler {
 		})
 	}
 	change("/repos/add", func(r *http.Request) error {
-		name := strings.TrimSpace(r.PostFormValue("name"))
-		name = strings.TrimSuffix(strings.Trim(strings.TrimPrefix(name, "https://github.com/"), "/"), ".git")
+		if err := r.ParseForm(); err != nil {
+			return err
+		}
+		name := normalizeRepo(r.PostFormValue("name"))
 		var want []string
-		for _, l := range strings.Split(r.PostFormValue("labels"), ",") {
-			if l = strings.TrimSpace(l); l != "" {
+		seen := map[string]bool{}
+		addWant := func(l string) {
+			if l = strings.TrimSpace(l); l != "" && !seen[strings.ToLower(l)] {
+				seen[strings.ToLower(l)] = true
 				want = append(want, l)
 			}
 		}
+		for _, l := range r.PostForm["label"] {
+			addWant(l)
+		}
+		for _, l := range strings.Split(r.PostFormValue("labels"), ",") {
+			addWant(l)
+		}
 		if !repoName.MatchString(name) || len(want) == 0 {
-			return fmt.Errorf("enter owner/name and at least one label")
+			return fmt.Errorf("enter owner/name and select at least one label")
 		}
 		labels, err := w.checkLabels(r.Context(), name, want)
 		if err != nil {
