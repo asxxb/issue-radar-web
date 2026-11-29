@@ -123,7 +123,7 @@ VALUES (?,?,?,?,?,?,?,?,?)`,
 		t.Fatalf("missing security headers: %v", res.Header())
 	}
 	body := res.Body.String()
-	if !strings.Contains(body, `<div id="list">`) || !strings.Contains(body, `fetch(location.href,{cache:"no-store"})`) {
+	if !strings.Contains(body, `<div id="list">`) || !strings.Contains(body, `fetch(location.href,{cache:"no-store"})`) || !strings.Contains(body, `visibilitychange`) {
 		t.Fatalf("expected auto-refresh list wrapper and script: %s", body)
 	}
 	if !strings.Contains(body, "CreatedNewest") || !strings.Contains(body, "FoundNewest") {

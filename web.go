@@ -123,14 +123,21 @@ button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px s
 <div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div></div>
 {{else}}<div class="card dim">{{if .Repo}}No {{if not .All}}new {{end}}issues for {{.Repo}} created in the last 48 hours.{{else}}No {{if not .All}}new {{end}}issues created in the last 48 hours.{{end}}</div>{{end}}</div>
 <script>
+const list=()=>document.getElementById("list");
+const hrefs=el=>new Set([...el.querySelectorAll("a[href^='/issue']")].map(a=>a.getAttribute("href")));
+let known=hrefs(list()),fresh=0;
+const base=document.title;
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){fresh=0;document.title=base;}});
 setInterval(async()=>{
-if(document.hidden)return;
 try{
 const r=await fetch(location.href,{cache:"no-store"});
 if(!r.ok)return;
 const d=new DOMParser().parseFromString(await r.text(),"text/html");
 const n=d.getElementById("list");
-if(n)document.getElementById("list").innerHTML=n.innerHTML;
+if(!n)return;
+for(const h of hrefs(n)){if(!known.has(h)){known.add(h);if(document.hidden)fresh++;}}
+list().innerHTML=n.innerHTML;
+if(fresh)document.title="("+fresh+") "+base;
 }catch(e){}
 },30000);
 </script>
