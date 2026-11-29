@@ -72,7 +72,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monos
 input[type=text]{width:100%;padding:9px;margin:4px 0 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;font-size:16px}
 button,.btn{display:inline-block;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
 </style></head><body>
-<nav><b>📡 Issue Radar</b><a href="/">Inbox</a><a href="/repos">Repos</a></nav>
+<nav><b>📡 Issue Radar updated</b><a href="/">Inbox</a><a href="/repos">Repos</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
 <p class="dim">{{if .All}}Showing everything · <a href="/">only new</a>{{else}}New since watching began · <a href="/?all=1">show everything</a>{{end}}</p>
