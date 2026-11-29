@@ -1,0 +1,6 @@
+{
+  "ntfy_server": "https://ntfy.sh",
+  "repos": [
+    { "name": "react/react-native", "priority": true, "labels": ["Good first issue", "Help Wanted :octocat:"] }
+  ]
+}

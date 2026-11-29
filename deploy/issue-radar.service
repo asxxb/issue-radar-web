@@ -1,0 +1,20 @@
+[Unit]
+Description=Open source issue radar
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/issue-radar -config /etc/issue-radar/config.json -db /var/lib/issue-radar/radar.db -listen 127.0.0.1:3001 -base-url https://aseeb.space
+EnvironmentFile=/etc/issue-radar/env
+DynamicUser=yes
+StateDirectory=issue-radar
+Restart=always
+RestartSec=10
+MemoryMax=150M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
