@@ -43,8 +43,8 @@ func loadConfig(path string) (Config, error) {
 		return c, fmt.Errorf("%s: no repos listed", path)
 	}
 	for _, r := range c.Repos {
-		if strings.Count(r.Name, "/") != 1 || len(r.Labels) == 0 {
-			return c, fmt.Errorf("repo %q needs the form owner/name and at least one label", r.Name)
+		if strings.Count(r.Name, "/") != 1 {
+			return c, fmt.Errorf("repo %q needs the form owner/name", r.Name)
 		}
 	}
 	return c, nil

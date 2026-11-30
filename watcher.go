@@ -72,7 +72,11 @@ func (w *Watcher) Poll(ctx context.Context, repo, label string) error {
 		return err
 	}
 	if first {
-		log.Printf("first run for %s [%s]: saved %d existing issues without alerting", repo, label, len(found))
+		scope := label
+		if scope == "" {
+			scope = "all issues"
+		}
+		log.Printf("first run for %s [%s]: saved %d existing issues without alerting", repo, scope, len(found))
 	}
 	return nil
 }
@@ -100,7 +104,11 @@ func (w *Watcher) Flush(ctx context.Context) error {
 			note = "Warning: " + strings.Join(warnings, "; ") + "."
 		}
 		title := fmt.Sprintf("%s #%d", p.Repo, p.Number)
-		msg := fmt.Sprintf("%s\nLabels: %s\n%s", p.Title, p.Labels, note)
+		labels := p.Labels
+		if labels == "" {
+			labels = "none"
+		}
+		msg := fmt.Sprintf("%s\nLabels: %s\n%s", p.Title, labels, note)
 		click := p.URL
 		if w.BaseURL != "" {
 			click = w.BaseURL + "/issue?" + url.Values{"repo": {p.Repo}, "n": {strconv.Itoa(p.Number)}}.Encode()
@@ -170,7 +178,11 @@ func (w *Watcher) pollRepo(ctx context.Context, name string) time.Time {
 		if r.Name != name {
 			continue
 		}
-		for _, label := range r.Labels {
+		labels := r.Labels
+		if len(labels) == 0 {
+			labels = []string{""}
+		}
+		for _, label := range labels {
 			err := w.Poll(ctx, r.Name, label)
 			var rl *RateLimitError
 			if errors.As(err, &rl) {
@@ -178,7 +190,11 @@ func (w *Watcher) pollRepo(ctx context.Context, name string) time.Time {
 				return rl.Until
 			}
 			if err != nil {
-				log.Printf("poll %s [%s]: %v", r.Name, label, err)
+				scope := label
+				if scope == "" {
+					scope = "all issues"
+				}
+				log.Printf("poll %s [%s]: %v", r.Name, scope, err)
 			}
 		}
 	}

@@ -127,7 +127,7 @@ var views = template.Must(template.New("page").Funcs(template.FuncMap{
 <input type="text" id="q" placeholder="Filter by title, repo or label…" autocomplete="off" autocapitalize="off">
 <div class="labels"><button type="button" id="fresh" class="pill">&lt; 2 h old</button></div>
 <div id="list">{{range .Rows}}<div class="card" data-created="{{unix .CreatedAt}}" data-repo="{{.Repo}}" data-mark="{{.Mark}}"><span class="dot"></span><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
-<div class="dim">{{.Repo}} #{{.Number}} · {{.Labels}} · {{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div>
+<div class="dim">{{.Repo}} #{{.Number}} · {{if .Labels}}{{.Labels}} · {{end}}{{.Comment}} comments when found · created {{ago .CreatedAt}} · found {{ago .FoundAt}}</div>
 <div class="acts" data-repo="{{.Repo}}" data-n="{{.Number}}"><button type="button" data-s="saved">Save</button><button type="button" data-s="working">Working</button><button type="button" data-s="skipped">Skip</button></div></div>
 {{else}}<div class="card dim">{{if .Repo}}No {{if not .All}}new {{end}}issues for {{.Repo}} created in the last 48 hours.{{else}}No {{if not .All}}new {{end}}issues created in the last 48 hours.{{end}}</div>{{end}}</div>
 <script>
@@ -234,14 +234,14 @@ paint();apply();stats();
 {{if eq .Title "Repos"}}
 <form class="card" method="post" action="/repos/add">
 <label>Repository (owner/name or GitHub link)<input type="text" name="name" value="{{.Repo}}" required autocapitalize="off" placeholder="facebook/react"></label>
-<div>Labels</div>
+<div>Labels (leave unchecked to watch all open issues)</div>
 <div class="labels">
 {{range .LabelOptions}}<label class="pill"><input type="checkbox" name="label" value="{{.Name}}"{{if .Checked}} checked{{end}}> <span>{{.Name}}</span></label>{{end}}
 </div>
 <label>Other labels, separated by commas (optional)<input type="text" name="labels" value="{{.CustomLabels}}" autocapitalize="off" placeholder="e.g. Help Wanted :octocat:"></label>
 <label><input type="checkbox" name="priority"{{if .Priority}} checked{{end}}> Priority (check every minute)</label><p><button>Add or update</button></p></form>
 {{range .Repos}}<div class="card"><b>{{.Name}}</b>
-<div class="dim">{{join .Labels ", "}} · every {{if .Priority}}1 min{{else}}4 min{{end}}</div>
+<div class="dim">{{if .Labels}}{{join .Labels ", "}}{{else}}all issues (any or no label){{end}} · every {{if .Priority}}1 min{{else}}4 min{{end}}</div>
 <div class="actions"><a class="btn" href="/repos?name={{.Name}}">Edit</a>
 <form method="post" action="/repos/remove" onsubmit="return confirm('Stop watching this repo?')"><input type="hidden" name="name" value="{{.Name}}"><button>Remove</button></form></div></div>{{end}}
 {{end}}
@@ -251,7 +251,6 @@ paint();apply();stats();
 <div class="dim">{{.Language}} · {{.OpenIssues}} open issues · pushed {{ago .PushedAt}}</div>
 <form class="actions" method="post" action="/repos/add">
 <input type="hidden" name="name" value="{{.FullName}}">
-<input type="hidden" name="label" value="good first issue">
 <button>+ Add to watch</button>
 </form></div>
 {{else}}<div class="card dim">No repositories found.</div>{{end}}
@@ -486,10 +485,9 @@ func webHandler(w *Watcher) http.Handler {
 
 	reposPage := func(editName string) page {
 		p := page{Title: "Repos"}
-		checked := map[string]bool{"good first issue": true}
+		checked := map[string]bool{}
 		if editName != "" {
 			p.Repo = normalizeRepo(editName)
-			checked = map[string]bool{}
 		}
 		list, err := w.Store.Repos()
 		if err != nil {
@@ -566,12 +564,20 @@ func webHandler(w *Watcher) http.Handler {
 		for _, l := range strings.Split(r.PostFormValue("labels"), ",") {
 			addWant(l)
 		}
-		if !repoName.MatchString(name) || len(want) == 0 {
-			return fmt.Errorf("enter owner/name and select at least one label")
+		if !repoName.MatchString(name) {
+			return fmt.Errorf("enter owner/name or a GitHub repository link")
 		}
-		labels, err := w.checkLabels(r.Context(), name, want)
-		if err != nil {
-			return err
+		var labels []string
+		if len(want) > 0 {
+			var err error
+			if labels, err = w.checkLabels(r.Context(), name, want); err != nil {
+				return err
+			}
+		} else {
+			var info struct{}
+			if _, err := w.getJSON(r.Context(), w.GH.Base+"/repos/"+name, &info); err != nil {
+				return err
+			}
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()

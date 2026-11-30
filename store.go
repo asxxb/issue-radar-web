@@ -217,7 +217,9 @@ func (s *Store) Repos() ([]Repo, error) {
 		if err := rows.Scan(&r.Name, &r.Priority, &labels); err != nil {
 			return nil, err
 		}
-		r.Labels = strings.Split(labels, "\n")
+		if labels != "" {
+			r.Labels = strings.Split(labels, "\n")
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()

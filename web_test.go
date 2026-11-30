@@ -223,11 +223,14 @@ VALUES ('o/r', 999, 'RecentWinner', 'https://x/999', 'bug', 0, 'sent', ?, ?)`, n
 
 func TestRepoPresetLabelsAndEdit(t *testing.T) {
 	gh := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/labels") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/labels"):
 			fmt.Fprint(rw, `[{"name":"Help Wanted :octocat:"},{"name":"bug"},{"name":"Good first issue"}]`)
-			return
+		case r.URL.Path == "/repos/o/all":
+			fmt.Fprint(rw, `{"full_name":"o/all"}`)
+		default:
+			http.NotFound(rw, r)
 		}
-		http.NotFound(rw, r)
 	}))
 	defer gh.Close()
 
@@ -247,15 +250,24 @@ func TestRepoPresetLabelsAndEdit(t *testing.T) {
 		return w
 	}
 
-	// 1. Default /repos shows preset checkboxes (good first issue pre-checked) and optional text input.
+	// 1. Default /repos shows preset checkboxes (unchecked by default so all issues can be watched) and optional text input.
 	body := do("GET", "/repos", nil).Body.String()
-	for _, want := range []string{`value="good first issue" checked`, `value="help wanted"`, `value="bug"`, `name="labels"`} {
+	for _, want := range []string{`value="good first issue"`, `value="help wanted"`, `value="bug"`, `name="labels"`, `leave unchecked to watch all open issues`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in /repos: %s", want, body)
 		}
 	}
 
-	// 2. Submit preset checkboxes + custom label via POST /repos/add; GitHub spelling is preserved.
+	// 2. Adding a repo with NO labels watches all open issues (including unlabeled ones).
+	allRes := do("POST", "/repos/add", url.Values{"name": {"o/all"}})
+	if allRes.Code != http.StatusSeeOther {
+		t.Fatalf("add with no labels status=%d body=%s", allRes.Code, allRes.Body.String())
+	}
+	if listBody := do("GET", "/repos", nil).Body.String(); !strings.Contains(listBody, "all issues (any or no label)") {
+		t.Fatalf("expected all-issues label summary in /repos: %s", listBody)
+	}
+
+	// 3. Submit preset checkboxes via POST /repos/add; GitHub spelling is preserved.
 	// Also verifies that selecting preset "help wanted" matches "Help Wanted :octocat:".
 	addRes := do("POST", "/repos/add", url.Values{
 		"name":     {"https://github.com/o/r"},
@@ -266,12 +278,12 @@ func TestRepoPresetLabelsAndEdit(t *testing.T) {
 		t.Fatalf("add via presets+custom status=%d body=%s", addRes.Code, addRes.Body.String())
 	}
 	repos, err := s.Repos()
-	if err != nil || len(repos) != 1 || !repos[0].Priority ||
+	if err != nil || len(repos) != 2 || !repos[0].Priority ||
 		strings.Join(repos[0].Labels, ",") != "Good first issue,bug,Help Wanted :octocat:" {
 		t.Fatalf("unexpected repos saved: %+v (err=%v)", repos, err)
 	}
 
-	// 3. Edit mode (/repos?name=o/r) pre-checks matching presets and puts non-preset labels in custom input.
+	// 4. Edit mode (/repos?name=o/r) pre-checks matching presets and puts non-preset labels in custom input.
 	editBody := do("GET", "/repos?name=o/r", nil).Body.String()
 	if !strings.Contains(editBody, `value="good first issue" checked`) ||
 		!strings.Contains(editBody, `value="bug" checked`) ||
@@ -316,7 +328,7 @@ func TestDiscoverPage(t *testing.T) {
 		!strings.Contains(body, `230000`) ||
 		!strings.Contains(body, `JavaScript · 900 open issues · pushed 3 h ago`) ||
 		!strings.Contains(body, `<form class="actions" method="post" action="/repos/add">`) ||
-		!strings.Contains(body, `<input type="hidden" name="label" value="good first issue">`) ||
+		!strings.Contains(body, `<input type="hidden" name="name" value="facebook/react">`) ||
 		!strings.Contains(body, `+ Add to watch`) {
 		t.Fatalf("unexpected discover body: %s", body)
 	}

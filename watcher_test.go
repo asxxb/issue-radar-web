@@ -279,3 +279,48 @@ INSERT INTO seen (repo, number, title, url, labels, comments, state, found_at)
 		t.Fatalf("expected 304 and no repeat alerts after reopen, 304s=%d sent=%v", f.notModified, n2.sent)
 	}
 }
+
+func TestWatchAllIssuesWithoutLabels(t *testing.T) {
+	var seenQuery string
+	now := time.Now().UTC().Format(time.RFC3339)
+	version := 0
+	page1 := fmt.Sprintf(`[{"number":1,"title":"Unlabeled","html_url":"https://x/1","comments":0,"created_at":%q,"labels":[]}]`, now)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/timeline"):
+			fmt.Fprint(w, `[]`)
+		default:
+			seenQuery = r.URL.RawQuery
+			w.Header().Set("ETag", fmt.Sprintf(`"v%d"`, version))
+			fmt.Fprint(w, page1)
+		}
+	}))
+	defer srv.Close()
+
+	s, err := openStore(filepath.Join(t.TempDir(), "all.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.PutRepo(Repo{Name: "o/r", Priority: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	n := &fakeNotify{}
+	w := &Watcher{GH: &GitHub{Base: srv.URL, Token: "t", HTTP: srv.Client()}, Store: s, Notify: n}
+	w.pollRepo(context.Background(), "o/r")
+	if strings.Contains(seenQuery, "labels=") {
+		t.Fatalf("expected no labels query param when watching all issues, got %q", seenQuery)
+	}
+	if len(n.sent) != 0 {
+		t.Fatalf("expected silent baseline, got %v", n.sent)
+	}
+
+	// New unlabeled issue arrives and triggers one alert with "Labels: none".
+	version = 1
+	page1 = fmt.Sprintf(`[{"number":2,"title":"Brand new unlabeled","html_url":"https://x/2","comments":0,"created_at":%q,"labels":[]}]`, now)
+	w.pollRepo(context.Background(), "o/r")
+	if len(n.sent) != 1 || !strings.Contains(n.sent[0], "o/r #2") || !strings.Contains(n.sent[0], "Labels: none") {
+		t.Fatalf("expected alert for unlabeled #2, got %v", n.sent)
+	}
+}

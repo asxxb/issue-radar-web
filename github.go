@@ -126,8 +126,11 @@ func (g *GitHub) get(ctx context.Context, u, etag string) (*response, error) {
 }
 
 func (g *GitHub) listURL(repo, label string) string {
-	q := url.Values{"labels": {label}, "state": {"open"}, "assignee": {"none"},
+	q := url.Values{"state": {"open"}, "assignee": {"none"},
 		"sort": {"updated"}, "direction": {"desc"}, "per_page": {"100"}}
+	if label != "" {
+		q.Set("labels", label)
+	}
 	return g.Base + "/repos/" + repo + "/issues?" + q.Encode()
 }
 
