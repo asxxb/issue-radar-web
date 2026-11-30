@@ -15,6 +15,7 @@ Self-hosted app that watches GitHub repos, sends ntfy alerts for new issues, and
 |---|---|
 | `main.go` | Flags, config loading, startup |
 | `watcher.go` | Polling loop and alerts |
+| `starter.go` | Global `good first issue` scanner for 10k+ star repos |
 | `github.go` | GitHub API client, rate limits, claim and PR checks |
 | `store.go` | SQLite tables and queries |
 | `ntfy.go` | Sends notifications |
@@ -27,14 +28,15 @@ Self-hosted app that watches GitHub repos, sends ntfy alerts for new issues, and
 | `dist/issue-radar-amd64` | Prebuilt program, may be older than the source |
 
 ## How it works
-1. The watcher polls each repo and label: priority every 60 s, others every 4 min.
+1. The watcher polls each repo and label: priority every 60 s, others every 4 min (omitting labels watches all open unassigned issues).
 2. The first run for a repo and label saves existing issues without alerting.
 3. New issues are saved as pending, checked for claims and open PRs, then sent to ntfy.
-4. Tapping an alert opens `/issue` on the web page.
+4. The starter scanner (`RunScanner`) runs independently every 60 s, searching GitHub (`label:"good first issue" is:issue is:open no:assignee updated:>=...` with a 20 min overlap window, up to 2 pages), caching repo star counts for 24 h (max 40 new lookups per scan), filtering to `stars >= 10000`, silently baselining on first run, and alerting directly on new qualifying issues (retrying on send failure; sharing the GitHub client's rate-limit pause). Caveat: GitHub search indexing has brief lag (typically ~1–5 min) before newly created or labeled issues appear.
+5. Tapping an alert opens `/issue` on the web page.
 
-**Database tables:** `seen` (state: baseline, pending, sent, skipped; includes `found_at` and `created_at`), `baseline`, `etags`, `repos`. Existing databases migrate in place by adding `created_at` if missing, clearing `etags` once, and backfilling `created_at` on later polls without changing row state.
+**Database tables:** `seen` (state: baseline, pending, sent, skipped; includes `found_at` and `created_at`), `baseline`, `etags`, `repos`, `marks`, `repo_stars` (24 h star cache), `starter_state`. Existing databases migrate in place by adding `created_at` if missing, clearing `etags` once, and backfilling `created_at` on later polls without changing row state.
 
-**Routes:** `/` (inbox: issues created in the last 48 h, `?all=1`, `?sort=created|found`, `?repo=`), `/issue?repo=&n=`, `/repos` (`?name=` pre-fills a repo for editing), `POST /repos/add`, `POST /repos/remove`
+**Routes:** `/` (public home), `/inbox` (inbox: issues created in the last 48 h, `?all=1`, `?sort=created|found`, `?repo=`), `/starter` (`?days=2..14`, good first issues in 10k+ star repos), `/issue?repo=&n=`, `/repos` (`?name=` pre-fills a repo for editing), `POST /repos/add`, `POST /repos/remove`, `/discover`, `/mine`, `POST /marks`
 
 ## On the server
 | Item | Location |
@@ -60,6 +62,7 @@ Self-hosted app that watches GitHub repos, sends ntfy alerts for new issues, and
 - [x] Claim-comment and linked-PR warnings (best guess)
 - [x] ntfy alerts, plus `-test-alert`
 - [x] Inbox: new or everything, SQL 48 h `created_at` cutoff (before `LIMIT 200`), sort (`Latest created` / `Latest found`) and repo filter via GET form, creation age, and empty-state messages
+- [x] Starter scanner & `/starter` page: scans GitHub every 60 s (`updated>=` with 20 min overlap; subject to GitHub search lag), filters to `stars >= 10000` (24 h `repo_stars` cache), silent first run, direct ntfy alerts with shared rate-limit pause, DB-only `/starter` view (`?days=2|7|14`) with Save/Working/Skip marks and priority watch button
 - [x] Safe DB migration for `created_at` (adds column if missing, clears ETags once, backfills on later polls without repeat alerts)
 - [x] Issue page: description and first 100 comments as plain text, warnings, GitHub and contribution links
 - [x] Repos page: preset label checkboxes (`good first issue`, `help wanted`, `bug`, `enhancement`, `documentation`, `first-timers-only`) + optional custom labels input, Edit pre-fill, priority, remove, label check, no restart needed

@@ -81,6 +81,26 @@ func (w *Watcher) Poll(ctx context.Context, repo, label string) error {
 	return nil
 }
 
+func (w *Watcher) warningNote(ctx context.Context, repo string, number, comments int) string {
+	warnings, err := w.GH.Warnings(ctx, repo, number, comments)
+	switch {
+	case err != nil:
+		log.Printf("check %s#%d: %v", repo, number, err)
+		return "Could not check for claims or PRs."
+	case len(warnings) > 0:
+		return "Warning: " + strings.Join(warnings, "; ") + "."
+	default:
+		return "No claim or open PR spotted. Check before commenting."
+	}
+}
+
+func (w *Watcher) issueClickURL(repo string, number int, fallback string) string {
+	if w.BaseURL != "" {
+		return w.BaseURL + "/issue?" + url.Values{"repo": {repo}, "n": {strconv.Itoa(number)}}.Encode()
+	}
+	return fallback
+}
+
 // Flush sends waiting alerts. A failed alert stays pending and is retried.
 func (w *Watcher) Flush(ctx context.Context) error {
 	pending, err := w.Store.Pending()
@@ -94,25 +114,14 @@ func (w *Watcher) Flush(ctx context.Context) error {
 			}
 			continue
 		}
-		warnings, err := w.GH.Warnings(ctx, p.Repo, p.Number, p.Comment)
-		note := "No claim or open PR spotted. Check before commenting."
-		switch {
-		case err != nil:
-			log.Printf("check %s#%d: %v", p.Repo, p.Number, err)
-			note = "Could not check for claims or PRs."
-		case len(warnings) > 0:
-			note = "Warning: " + strings.Join(warnings, "; ") + "."
-		}
+		note := w.warningNote(ctx, p.Repo, p.Number, p.Comment)
 		title := fmt.Sprintf("%s #%d", p.Repo, p.Number)
 		labels := p.Labels
 		if labels == "" {
 			labels = "none"
 		}
 		msg := fmt.Sprintf("%s\nLabels: %s\n%s", p.Title, labels, note)
-		click := p.URL
-		if w.BaseURL != "" {
-			click = w.BaseURL + "/issue?" + url.Values{"repo": {p.Repo}, "n": {strconv.Itoa(p.Number)}}.Encode()
-		}
+		click := w.issueClickURL(p.Repo, p.Number, p.URL)
 		if err := w.Notify.Send(ctx, title, msg, click); err != nil {
 			return fmt.Errorf("alert %s: %w", title, err)
 		}

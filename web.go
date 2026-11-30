@@ -83,11 +83,14 @@ type page struct {
 	Spark        string
 	Week         int
 	Status       string
+	StarterRows  []StarterRow
+	Days         int
 }
 
 var views = template.Must(template.New("page").Funcs(template.FuncMap{
-	"join": strings.Join,
-	"unix": func(t time.Time) int64 { return t.Unix() },
+	"join":  strings.Join,
+	"stars": formatStars,
+	"unix":  func(t time.Time) int64 { return t.Unix() },
 	"ago": func(t time.Time) string {
 		d := time.Since(t)
 		if d < 0 {
@@ -105,7 +108,7 @@ var views = template.Must(template.New("page").Funcs(template.FuncMap{
 }).Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} · Issue Radar</title>
 <link rel="stylesheet" href="/static/poster.css"></head><body>
-<nav><b>📡 Issue Radar updated</b><a href="/inbox">Inbox</a><a href="/repos">Repos</a><a href="/discover">Discover</a><a href="/mine">Mine</a></nav>
+<nav><b>📡 Issue Radar updated</b><a href="/inbox">Inbox</a><a href="/starter">Starter</a><a href="/repos">Repos</a><a href="/discover">Discover</a><a href="/mine">Mine</a></nav>
 {{if .Error}}<div class="card warn">{{.Error}}</div>{{end}}
 {{if eq .Title "Inbox"}}
 <p class="dim">{{if .All}}Showing everything (last 48 h) · <a href="{{.ToggleURL}}">only new</a>{{else}}New in the last 48 h · <a href="{{.ToggleURL}}">show everything</a>{{end}}</p>
@@ -277,6 +280,36 @@ if(r.ok)location.reload();
 });
 </script>
 {{end}}
+{{if eq .Title "Starter"}}
+<p class="dim">Good first issues in 10k+ ★ repos · last {{.Days}} days · <a href="/starter?days=2">2 d</a> · <a href="/starter?days=7">7 d</a> · <a href="/starter?days=14">14 d</a></p>
+{{range .StarterRows}}<div class="card"><a href="/issue?repo={{.Repo}}&n={{.Number}}">{{.Title}}</a>
+<div class="dim">{{.Repo}} · {{stars .Stars}} ★ · #{{.Number}}{{if .Labels}} · {{.Labels}}{{end}} · created {{ago .CreatedAt}}</div>
+<div class="actions">
+<div class="acts" data-repo="{{.Repo}}" data-n="{{.Number}}">
+<button type="button" data-s="saved" class="{{if eq .Mark "saved"}}on{{end}}">Save</button>
+<button type="button" data-s="working" class="{{if eq .Mark "working"}}on{{end}}">Working</button>
+<button type="button" data-s="skipped" class="{{if eq .Mark "skipped"}}on{{end}}">Skip</button>
+</div>
+<form method="post" action="/repos/add">
+<input type="hidden" name="name" value="{{.Repo}}">
+<input type="hidden" name="label" value="good first issue">
+<input type="hidden" name="priority" value="on">
+<button type="submit">+ Add to watch (priority)</button>
+</form>
+</div></div>
+{{else}}<div class="card dim">No good first issues from repos with 10k+ stars in the last {{.Days}} days.</div>{{end}}
+<script>
+document.addEventListener("click",async e=>{
+const b=e.target.closest(".acts button");if(!b)return;
+const a=b.parentElement;
+const s=b.classList.contains("on")?"clear":b.dataset.s;
+try{
+const r=await fetch("/marks",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({repo:a.dataset.repo,n:a.dataset.n,status:s})});
+if(r.ok){for(const btn of a.children)btn.classList.toggle("on",s!=="clear"&&btn===b);}
+}catch(err){}
+});
+</script>
+{{end}}
 </body></html>`))
 
 // sparkPoints turns daily counts into SVG polyline points (viewBox 0 0 100 30).
@@ -398,7 +431,7 @@ func (w *Watcher) checkLabels(ctx context.Context, repo string, want []string) (
 
 func isPrivatePath(path string) bool {
 	switch path {
-	case "/inbox", "/issue", "/repos", "/repos/add", "/repos/remove", "/discover", "/mine", "/marks", "/visitors":
+	case "/inbox", "/starter", "/issue", "/repos", "/repos/add", "/repos/remove", "/discover", "/mine", "/marks", "/visitors":
 		return true
 	}
 	return false
@@ -645,6 +678,26 @@ func webHandler(w *Watcher) http.Handler {
 			p.Error = err.Error()
 		}
 		p.Rows = rows
+		render(rw, http.StatusOK, p)
+	})
+
+	mux.HandleFunc("/starter", func(rw http.ResponseWriter, r *http.Request) {
+		days := 2
+		if d, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil {
+			if d < 1 {
+				days = 1
+			} else if d > 14 {
+				days = 14
+			} else {
+				days = d
+			}
+		}
+		p := page{Title: "Starter", Days: days}
+		rows, err := w.Store.ListStarter(days, starterMinStars)
+		if err != nil {
+			p.Error = err.Error()
+		}
+		p.StarterRows = rows
 		render(rw, http.StatusOK, p)
 	})
 

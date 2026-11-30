@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +47,9 @@ CREATE TABLE IF NOT EXISTS seen (
   PRIMARY KEY (repo, number));
 CREATE TABLE IF NOT EXISTS baseline (repo TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (repo, label));
 CREATE TABLE IF NOT EXISTS etags (url TEXT PRIMARY KEY, etag TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS repos (name TEXT PRIMARY KEY COLLATE NOCASE, priority INTEGER NOT NULL, labels TEXT NOT NULL);`)
+CREATE TABLE IF NOT EXISTS repos (name TEXT PRIMARY KEY COLLATE NOCASE, priority INTEGER NOT NULL, labels TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS repo_stars (repo TEXT PRIMARY KEY COLLATE NOCASE, stars INTEGER NOT NULL, checked_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS starter_state (k TEXT PRIMARY KEY, v TEXT);`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -407,4 +410,92 @@ func (s *Store) RepoNames() ([]string, error) {
 		return strings.ToLower(out[i]) < strings.ToLower(out[j])
 	})
 	return out, nil
+}
+
+// Stars returns the cached star count for repo if it is newer than maxAge.
+func (s *Store) Stars(repo string, maxAge time.Duration) (int, bool) {
+	var stars int
+	var checkedAt int64
+	err := s.db.QueryRow(`SELECT stars, checked_at FROM repo_stars WHERE repo = ?`, repo).Scan(&stars, &checkedAt)
+	if err != nil {
+		return 0, false
+	}
+	if time.Since(time.Unix(checkedAt, 0)) > maxAge {
+		return 0, false
+	}
+	return stars, true
+}
+
+// PutStars stores a repository's star count in the cache.
+func (s *Store) PutStars(repo string, stars int) error {
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO repo_stars (repo, stars, checked_at) VALUES (?, ?, ?)`,
+		repo, stars, time.Now().Unix())
+	return err
+}
+
+func (s *Store) StarterBaselined() (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM starter_state WHERE k = 'baselined'`).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) SetStarterBaselined() error {
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO starter_state (k, v) VALUES ('baselined', ?)`,
+		strconv.FormatInt(time.Now().Unix(), 10))
+	return err
+}
+
+func (s *Store) SeenExists(repo string, number int) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM seen WHERE repo = ? COLLATE NOCASE AND number = ?`, repo, number).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) InsertStarterIssue(repo string, i Issue, state string) error {
+	var createdAt int64
+	if !i.CreatedAt.IsZero() {
+		createdAt = i.CreatedAt.Unix()
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO seen (repo, number, title, url, labels, comments, state, found_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		repo, i.Number, i.Title, i.HTMLURL, i.labelNames(), i.Comments, state, time.Now().Unix(), createdAt)
+	return err
+}
+
+type StarterRow struct {
+	Row
+	Stars int
+}
+
+// ListStarter returns issues from repos with at least minStars stars created in the last N days.
+func (s *Store) ListStarter(days, minStars int) ([]StarterRow, error) {
+	if err := s.ensureMarks(); err != nil {
+		return nil, err
+	}
+	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
+	rows, err := s.db.Query(`SELECT s.repo, s.number, s.title, s.url, s.labels, s.comments, s.found_at, s.created_at, s.state, COALESCE(m.status, ''), rs.stars
+FROM seen s
+JOIN repo_stars rs ON rs.repo = s.repo
+LEFT JOIN marks m ON m.repo = s.repo AND m.number = s.number
+WHERE s.created_at >= ? AND rs.stars >= ?
+ORDER BY s.created_at DESC, s.found_at DESC, s.number DESC
+LIMIT 200`, cutoff, minStars)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StarterRow
+	for rows.Next() {
+		var r StarterRow
+		var at, created int64
+		if err := rows.Scan(&r.Repo, &r.Number, &r.Title, &r.URL, &r.Labels, &r.Comment, &at, &created, &r.State, &r.Mark, &r.Stars); err != nil {
+			return nil, err
+		}
+		r.FoundAt = time.Unix(at, 0)
+		if created > 0 {
+			r.CreatedAt = time.Unix(created, 0)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

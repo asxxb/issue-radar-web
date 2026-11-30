@@ -111,6 +111,8 @@ func main() {
 		defer srv.Close()
 		log.Printf("web page on %s", *listen)
 	}
+	log.Print("starter scanner started")
+	go w.RunScanner(ctx)
 	log.Print("watcher started")
 	w.Run(ctx)
 }
